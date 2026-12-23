@@ -76,6 +76,7 @@ func buildDiscoveryPayload(prefix string, sensor camera.Sensor) (discoveryPayloa
 		PayloadOff:             "false",
 		JSONAttributesTopic:    st,
 		JSONAttributesTemplate: `{"battery": {{ value_json.battery }}, "reachable": {{ value_json.reachable | lower }}}`,
+		Availability:           sensorAvailability(prefix, sensor.ID),
 		Device:                 sensorDevice(sensor),
 	}
 
@@ -92,6 +93,11 @@ func buildDiscoveryPayload(prefix string, sensor camera.Sensor) (discoveryPayloa
 		p.PayloadOff = "false"
 		no := false
 		p.SupportDuration, p.SupportVolumeSet = &no, &no
+		// Home Assistant sends no command to an unavailable entity: a siren
+		// wrongly held for mute (its keepalives lost on the radio) would not
+		// be asked to wail during an alarm. The order is always sent; the
+		// siren's battery, low battery and radio link tell that it is mute.
+		p.Availability = nil
 	}
 
 	return p, true
@@ -150,6 +156,7 @@ func buildExtraDiscoveryTopics(prefix string, sensor camera.Sensor) []struct {
 			StateTopic:          st,
 			ValueTemplate:       "{{ value_json.battery }}",
 			JSONAttributesTopic: st,
+			Availability:        sensorAvailability(prefix, sensor.ID),
 			Device:              device,
 		},
 	})
@@ -171,8 +178,9 @@ func buildExtraDiscoveryTopics(prefix string, sensor camera.Sensor) []struct {
 	// went quiet, without reading the attributes of another. Tied to
 	// the camera being on the broker. The camera is the radio's hub: while it
 	// is off the network nobody hears the sensor, and the entity said
-	// "connected" all the same (seen on a real camera). Not the
-	// alarm's own entities, which keep no availability under Alarmo.
+	// "connected" all the same (seen on a real camera). It must not
+	// follow sensorAvailability like its neighbours: it is the entity that
+	// says "off" when the sensor is mute.
 	extras = append(extras, struct {
 		Topic   string
 		Payload discoveryPayload
@@ -192,7 +200,52 @@ func buildExtraDiscoveryTopics(prefix string, sensor camera.Sensor) []struct {
 		},
 	})
 
+	// Low battery: the siren only, the one sensor that reports a real level.
+	// The form Home Assistant expects for an alert (badges, battery
+	// dashboards), the threshold being the server's (upstream #99).
+	if sensor.Type == "SRN" {
+		extras = append(extras, struct {
+			Topic   string
+			Payload discoveryPayload
+		}{
+			Topic: batteryLowTopic(sensor.ID),
+			Payload: discoveryPayload{
+				Name:           "Pile faible",
+				UniqueID:       fmt.Sprintf("openqiara_%s_%d_battery_low", typeLower, sensor.ID),
+				DeviceClass:    "battery",
+				EntityCategory: "diagnostic",
+				StateTopic:     st,
+				ValueTemplate:  "{{ value_json.battery_low | lower if value_json.battery_low is defined else None }}",
+				PayloadOn:      "true",
+				PayloadOff:     "false",
+				Availability:   sensorAvailability(prefix, sensor.ID),
+				Device:         device,
+			},
+		})
+	}
+
 	return extras
+}
+
+// batteryLowTopic is where a siren's low battery entity is discovered.
+func batteryLowTopic(sensorID int) string {
+	return fmt.Sprintf("homeassistant/binary_sensor/openqiara_%d_battery_low/config", sensorID)
+}
+
+// sensorAvailability makes a sensor's entities follow its radio link, read
+// from the state it already publishes (retained): unavailable once the sensor
+// has been silent past its limit (camera.silenceLimit), or reported
+// unreachable. Never the camera's own status: a camera dropping off the
+// network would turn every sensor unavailable at once under Alarmo. Alarmo
+// ignores an unavailable sensor unless told to trigger on it ("Trigger when
+// unavailable", off by default).
+func sensorAvailability(prefix string, sensorID int) []availabilityItem {
+	return []availabilityItem{{
+		Topic:               stateTopic(prefix, sensorID),
+		PayloadAvailable:    statusOnline,
+		PayloadNotAvailable: statusOffline,
+		ValueTemplate:       "{{ '" + statusOnline + "' if value_json.reachable else '" + statusOffline + "' }}",
+	}}
 }
 
 // temperatureTopic is where a sensor's temperature entity is discovered.
@@ -212,6 +265,7 @@ func temperatureDiscovery(prefix string, sensor camera.Sensor) (string, discover
 		StateTopic:          st,
 		ValueTemplate:       "{{ value_json.temperature if value_json.temperature is defined else None }}",
 		JSONAttributesTopic: st,
+		Availability:        sensorAvailability(prefix, sensor.ID),
 		Device:              sensorDevice(sensor),
 	}
 }

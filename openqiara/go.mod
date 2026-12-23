@@ -2,7 +2,7 @@ module github.com/caligone/openqiara
 
 go 1.26.1
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/bluenviron/gohlslib/v2 v2.4.6
@@ -14,8 +14,8 @@ require (
 	github.com/hashicorp/mdns v1.0.6
 	github.com/pion/rtp v1.10.2
 	github.com/pion/srtp/v3 v3.0.12
-	golang.org/x/crypto v0.53.0
-	golang.org/x/net v0.56.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 )
 
@@ -36,11 +36,11 @@ require (
 	github.com/vishvananda/netlink v1.2.1-beta.2 // indirect
 	github.com/vishvananda/netns v0.0.0-20200728191858-db3c7e526aae // indirect
 	github.com/xiam/to v0.0.0-20200126224905-d60d31e03561 // indirect
-	golang.org/x/mod v0.36.0 // indirect
-	golang.org/x/sync v0.21.0 // indirect
-	golang.org/x/sys v0.46.0 // indirect
-	golang.org/x/text v0.38.0 // indirect
-	golang.org/x/tools v0.45.0 // indirect
+	golang.org/x/mod v0.43.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
+	golang.org/x/tools v0.53.0 // indirect
 	gopkg.in/Regis24GmbH/go-diacritics.v2 v2.0.3 // indirect
 )
 

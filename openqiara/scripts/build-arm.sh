@@ -9,7 +9,7 @@
 # The version string is v0.1.0-rc.23-claude-<version>: OpenQIARA Claude V16 is built on the
 # OpenQiara v0.1.0-rc.23 release; the « -claude » suffix blocks web UI and automatic updates
 # (handlers_update.go, main.go), which would replace the distribution by a published release.
-# Requires Go 1.26.11 (the go.mod toolchain line: GOTOOLCHAIN=auto downloads it; 1.26.1 has known flaws in
+# Requires Go 1.26.12 (the go.mod toolchain line: GOTOOLCHAIN=auto downloads it; 1.26.1 has known flaws in
 # crypto/x509, crypto/tls and net/http reachable by the signed update's HTTPS client) and zig 0.17.0
 # (pip install ziglang==0.17.0). Both are checked: another version gives another checksum. OQ_TOOLCHAIN_LIBRE=1
 # skips the check (development builds only, never a delivery).
@@ -20,7 +20,7 @@ case "$OUT" in /*) ;; *) OUT=$(pwd)/$OUT;; esac
 cd "$(dirname "$0")/.."
 if [ "${OQ_TOOLCHAIN_LIBRE:-0}" != 1 ]; then
   GOV=$(GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go env GOVERSION)
-  [ "$GOV" = go1.26.11 ] || { echo "Go 1.26.11 attendu, trouvé : $GOV (GOTOOLCHAIN=auto le télécharge)" >&2; exit 1; }
+  [ "$GOV" = go1.26.12 ] || { echo "Go 1.26.12 attendu, trouvé : $GOV (GOTOOLCHAIN=auto le télécharge)" >&2; exit 1; }
   ZV=$(python3 -m ziglang version 2>/dev/null || true)
   [ "$ZV" = 0.17.0 ] || { echo "zig 0.17.0 attendu, trouvé : ${ZV:-absent} (pip install ziglang==0.17.0)" >&2; exit 1; }
 fi

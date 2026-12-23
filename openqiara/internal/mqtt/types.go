@@ -18,9 +18,10 @@ type discoveryPayload struct {
 	UnitOfMeasurement      string `json:"unit_of_measurement,omitempty"`
 	EntityCategory         string `json:"entity_category,omitempty"`
 	StateClass             string `json:"state_class,omitempty"`
-	// Availability: left out (the entity keeps no availability) for the
-	// alarm's sensors, so that a camera dropping off the network cannot
-	// turn them "unavailable" under Alarmo; set on the diagnostic entities.
+	// Availability: a sensor's own radio link (sensorAvailability), never the
+	// camera's status, so that a camera dropping off the network cannot turn
+	// the alarm's sensors "unavailable" under Alarmo; the camera's status on
+	// the diagnostic entities (cameraAvailability).
 	Availability     []availabilityItem `json:"availability,omitempty"`
 	AvailabilityMode string             `json:"availability_mode,omitempty"`
 	Icon             string             `json:"icon,omitempty"`
@@ -40,6 +41,7 @@ type availabilityItem struct {
 	Topic               string `json:"topic"`
 	PayloadAvailable    string `json:"payload_available,omitempty"`
 	PayloadNotAvailable string `json:"payload_not_available,omitempty"`
+	ValueTemplate       string `json:"value_template,omitempty"`
 }
 
 // haDevice is the device block in HA discovery config.
@@ -76,6 +78,7 @@ type srnState struct {
 	Active      bool   `json:"active"`          // wailing
 	State       string `json:"state,omitempty"` // as the siren reports it (camera.Sensor.SirenState)
 	Battery     int    `json:"battery"`
+	BatteryLow  *bool  `json:"battery_low,omitempty"` // absent until the siren reported a level
 	Reachable   bool   `json:"reachable"`
 	Temperature *int   `json:"temperature,omitempty"` // °C, absent until reported
 }

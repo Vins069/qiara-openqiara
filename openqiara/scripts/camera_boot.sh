@@ -181,8 +181,17 @@ for i in $(seq 1 15); do
     sleep 1
 done
 sleep 2
-EUPID=$(cat /tmp/key.eupid 2>/dev/null || echo "")
-MAC=$(cat /sys/class/net/ssv0/address 2>/dev/null || echo "")
+# hlcamd needs the EUPID and ssv0's MAC. The Wi-Fi driver can reset during
+# the boot (ssv6xxx_sdio_cleanup, around 63 s), and ssv0 vanishes for a
+# while: read them again until both are there, 120 s at most (upstream #92).
+EUPID=""
+MAC=""
+for i in $(seq 1 60); do
+    EUPID=$(cat /tmp/key.eupid 2>/dev/null)
+    MAC=$(cat /sys/class/net/ssv0/address 2>/dev/null)
+    [ -n "$EUPID" ] && [ -n "$MAC" ] && break
+    sleep 2
+done
 # >>> video settings (OpenQIARA Claude): the same file openqiarad reads
 # (config.VideoConfig). Read with grep so that a damaged file, or none, still
 # boots the camera with hlcamd's own settings in H.264 (scripts/test_video_codec.sh):
@@ -219,6 +228,12 @@ if [ -n "$EUPID" ] && [ -n "$MAC" ]; then
     /usr/bin/hlcamd -d 75 --iv-detection $IV \
         --flip-flop-detect 1 --eupid "$EUPID" --mac "$MAC" --use-$CODEC --no-720p --no-360p $VIDEO_OPTS \
         >> /data/hlcamd.log 2>&1 &
+else
+    # In openqiarad's log, kept across reboots.
+    MISSING=""
+    [ -n "$EUPID" ] || MISSING="$MISSING /tmp/key.eupid"
+    [ -n "$MAC" ] || MISSING="$MISSING ssv0's MAC"
+    echo "[boot] hlcamd not started, still missing after 120 s:$MISSING" >> /data/openqiarad.log
 fi
 sleep 2
 # hls, the vendor's segmenter, stays off: openqiarad serves the HLS of

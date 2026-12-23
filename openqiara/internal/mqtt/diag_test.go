@@ -51,24 +51,30 @@ func TestOnlineEntityHasNoAvailability(t *testing.T) {
 	}
 }
 
-// The alarm's sensors keep no availability: a camera that drops off the
-// Wi-Fi must not turn them "unavailable" under Alarmo.
-func TestAlarmSensorsKeepNoAvailability(t *testing.T) {
-	for _, typ := range []string{"DWS", "PIR", "SRN"} {
+// The alarm's sensors follow their own radio link, never the camera's status:
+// a camera that drops off the Wi-Fi must not turn them all "unavailable" under
+// Alarmo. The siren itself has none: Home Assistant would not send the order to
+// wail to an unavailable siren.
+func TestAlarmSensorsFollowTheirRadioLink(t *testing.T) {
+	siren, _ := buildDiscoveryPayload("openqiara", camera.Sensor{ID: 7, Type: "SRN"})
+	if len(siren.Availability) != 0 {
+		t.Errorf("siren: availability = %+v, an alarm order could be dropped", siren.Availability)
+	}
+	for _, typ := range []string{"DWS", "PIR"} {
 		d, ok := buildDiscoveryPayload("openqiara", camera.Sensor{ID: 7, Type: typ})
 		if !ok {
 			t.Fatal(typ)
 		}
-		if len(d.Availability) != 0 {
-			t.Errorf("%s: availability = %+v", typ, d.Availability)
+		if len(d.Availability) != 1 || d.Availability[0].Topic != "openqiara/sensor/7/state" {
+			t.Errorf("%s: availability = %+v, want the sensor's state topic only", typ, d.Availability)
 		}
 	}
 }
 
 // the radio link follows the camera (its hub): unavailable while the
-// camera is off the broker, instead of a stale "connected". The battery and the
-// temperature keep their last value (the siren's battery is watched by the
-// "security sensor unavailable" alert as it is).
+// camera is off the broker, instead of a stale "connected". It never follows the
+// sensor's own link, which it reports ("off"). The battery and the temperature
+// do: the siren's battery is watched by a "security sensor unavailable" alert.
 func TestRadioLinkFollowsCamera(t *testing.T) {
 	for _, typ := range []string{"PIR", "SRN", "KPD"} {
 		for _, e := range buildExtraDiscoveryTopics("openqiara", camera.Sensor{ID: 7, Type: typ}) {
@@ -78,7 +84,7 @@ func TestRadioLinkFollowsCamera(t *testing.T) {
 					t.Errorf("%s link: availability = %+v", typ, e.Payload.Availability)
 				}
 			default:
-				if len(e.Payload.Availability) != 0 {
+				if len(e.Payload.Availability) != 1 || e.Payload.Availability[0].Topic != "openqiara/sensor/7/state" {
 					t.Errorf("%s %s: availability = %+v", typ, e.Payload.UniqueID, e.Payload.Availability)
 				}
 			}
@@ -114,6 +120,7 @@ func contains(l []string, v string) bool {
 // only (value_template is an unknown key there, dropped).
 func TestSirenStateTemplate(t *testing.T) {
 	d, _ := buildDiscoveryPayload("openqiara", camera.Sensor{ID: 20, Type: "SRN"})
+	d.Availability = nil // has a value_template of its own
 	data, _ := json.Marshal(d)
 	if d.StateValueTemplate == "" || strings.Contains(string(data), `"value_template"`) {
 		t.Fatalf("siren discovery: %s", data)

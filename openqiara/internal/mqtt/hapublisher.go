@@ -531,6 +531,7 @@ func (p *HAPublisher) RemoveDiscovery(ctx context.Context, sensorID int) error {
 	_ = p.publish(ctx, fmt.Sprintf("homeassistant/sensor/openqiara_%d_temperature/config", sensorID), []byte{}, retained)
 	_ = p.publish(ctx, fmt.Sprintf("homeassistant/event/openqiara_%d_notice/config", sensorID), []byte{}, retained)
 	_ = p.publish(ctx, fmt.Sprintf("homeassistant/binary_sensor/openqiara_%d_reachable/config", sensorID), []byte{}, retained)
+	_ = p.publish(ctx, batteryLowTopic(sensorID), []byte{}, retained)
 	// Also clear the state topic
 	_ = p.publish(ctx, fmt.Sprintf("%s/sensor/%d/state", p.prefix, sensorID), []byte{}, retained)
 	return nil
@@ -699,7 +700,7 @@ func marshalState(s camera.Sensor) ([]byte, error) {
 	case "PIR":
 		v = pirState{Motion: s.Motion, Battery: s.Battery, Reachable: s.Reachable, Temperature: s.Temperature}
 	case "SRN":
-		v = srnState{Active: s.SirenState == "alert", State: s.SirenState, Battery: s.Battery, Reachable: s.Reachable, Temperature: s.Temperature}
+		v = srnState{Active: s.SirenState == "alert", State: s.SirenState, Battery: s.Battery, BatteryLow: s.BatteryLow, Reachable: s.Reachable, Temperature: s.Temperature}
 	case "KPD":
 		v = kpdState{Battery: s.Battery, Reachable: s.Reachable, Temperature: s.Temperature}
 	default:

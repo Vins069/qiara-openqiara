@@ -1,6 +1,7 @@
 package mqtt
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -236,4 +237,47 @@ func TestModelForType(t *testing.T) {
 // TestHAPublisher_ImplementsPublisher checks that HAPublisher satisfies the interface.
 func TestHAPublisher_ImplementsPublisher(t *testing.T) {
 	var _ Publisher = (*HAPublisher)(nil)
+}
+
+// battery_low is published for a siren that reported a level, never for the
+// other sensors, nor for a siren not heard yet (#99).
+func TestMarshalState_BatteryLow(t *testing.T) {
+	low := true
+	for _, tc := range []struct {
+		name string
+		s    camera.Sensor
+		want any // nil: absent
+	}{
+		{"siren low", camera.Sensor{Type: "SRN", Battery: 13, BatteryLow: &low}, true},
+		{"siren unknown", camera.Sensor{Type: "SRN"}, nil},
+		{"door", camera.Sensor{Type: "DWS", Battery: 100}, nil},
+		{"keypad", camera.Sensor{Type: "KPD", Battery: 100}, nil},
+	} {
+		data, err := marshalState(tc.s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := got["battery_low"]; (tc.want == nil && ok) || (tc.want != nil && v != tc.want) {
+			t.Errorf("%s: payload %s, want battery_low %v", tc.name, data, tc.want)
+		}
+	}
+}
+
+// A removed sensor takes its low battery entity along.
+func TestRemoveDiscoveryClearsBatteryLow(t *testing.T) {
+	p, c := newRecordingPublisher()
+	p.prefix = "openqiara"
+	if err := p.RemoveDiscovery(context.Background(), 29); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range c.published {
+		if m.topic == "homeassistant/binary_sensor/openqiara_29_battery_low/config" {
+			return
+		}
+	}
+	t.Errorf("low battery entity not cleared: %+v", c.published)
 }
