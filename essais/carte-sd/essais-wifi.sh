@@ -53,8 +53,8 @@ diag() { local s; s=$(sha256sum < carte.img); lancer '' --diagnostic --reseaux r
 diag; bon "aucun journal : pas demarree" '[ $RC = 0 ] && dit "aucun journal"'
 tete='=== boot_wifi 1970-01-12T14:46:41+01:00 ===\nconfigured SSID: freebox-dupont\nSSID bytes: 14  PASS bytes: 18\n'
 fin='--- dmesg ssv6x5x tail ---\n[   29.811388] SSV6X5X of iComm-semi\n=== end ===\n'
-printf "$tete[+2x2s] ssv0 present\n--- final state ---\noperstate: unknown\n7: ssv0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n    link/ether 02:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n    inet 192.168.1.67/24 brd 192.168.1.255 scope global ssv0\n$fin" > j; poser j boot_wifi.log
-diag; bon "demarrage reussi (operstate unknown, comme sur une vraie camera)" 'dit "le Wi-Fi fonctionnait" && dit "192.168.1.67"'
+printf "$tete[+2x2s] ssv0 present\n--- final state ---\noperstate: unknown\n7: ssv0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n    link/ether 02:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n    inet 192.168.1.50/24 brd 192.168.1.255 scope global ssv0\n$fin" > j; poser j boot_wifi.log
+diag; bon "demarrage reussi (operstate unknown, comme sur une vraie camera)" 'dit "le Wi-Fi fonctionnait" && dit "192.168.1.50"'
 bon "adresse materielle masquee dans le rapport" '! grep -q "02:11:22" diagnostic-carte-*.txt && grep -q "xx:xx:xx" diagnostic-carte-*.txt'
 printf "$tete[+2x2s] ssv0 present\n--- final state ---\noperstate: down\n7: ssv0: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500\n    link/ether 02:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n$fin" > j; poser j boot_wifi.log
 diag; bon "Wi-Fi introuvable : causes et nom voisin" 'dit "sans obtenir d'"'"'adresse" && dit "mais « Freebox Dupont » l"'
