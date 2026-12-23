@@ -4,6 +4,7 @@
 
 # ---------------------------------------------------------------- Wi-Fi (preparation de la carte SD seulement)
 # Reseau 2,4 GHz uniquement (la puce Wi-Fi de la camera ne connait pas le 5 GHz). Mot de passe WPA2 de 8 a 63 caracteres.
+# Le nom doit etre exact : majuscules, espaces et tirets comptent.
 WIFI_SSID=
 WIFI_MOT_DE_PASSE=
 

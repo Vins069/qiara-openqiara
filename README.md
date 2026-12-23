@@ -177,6 +177,8 @@ Les autres réglages ont des valeurs par défaut éprouvées sur une caméra ré
 | `SSH_SECOURS_PORT` | `0` | second accès SSH de secours, par exemple `2222` |
 | `HOMEKIT` | `non` | `oui` exige `CODEC=h264` |
 
+> **Le nom du Wi-Fi doit être exact** : majuscules, espaces et tirets comptent. L'outil de l'étape 5a le compare aux réseaux captés par l'ordinateur et signale un écart. Sous Windows 11, ce contrôle demande que la localisation soit activée ; sous macOS, il n'est pas disponible. Dans tous les cas, l'installation reste possible.
+
 Ce fichier contient vos mots de passe : ne le partagez pas, et effacez-le après l'installation.
 
 ### Étape 5a : caméra jamais modifiée, préparer la carte SD
@@ -265,6 +267,7 @@ Autres exemples : `debit 3000000`, `image-cle 2`, `detection non`, `reglages-ima
 
 | Symptôme | Que faire |
 |---|---|
+| La caméra devient rouge, ou reste introuvable sur le réseau | Voir [La caméra devient rouge](#la-caméra-devient-rouge) |
 | L'outil refuse la carte | Ce n'est pas le bon disque, ou la carte n'est pas celle d'une Qiara : vérifiez avec `lsblk` ou `diskutil list` |
 | Windows : le lecteur n'apparaît pas dans WSL | Lancez `wsl --update`, prenez un lecteur de carte USB externe, relancez PowerShell en administrateur |
 | Windows : « lancer PowerShell en tant qu'administrateur » | Clic droit sur PowerShell, Exécuter en tant qu'administrateur |
@@ -272,6 +275,19 @@ Autres exemples : `debit 3000000`, `image-cle 2`, `detection non`, `reglages-ima
 | L'image ne s'affiche pas dans le navigateur | H.265 : utilisez Chrome ou l'application Home Assistant, ou passez en H.264 (étape 8) |
 | HomeKit ne voit pas la caméra | HomeKit n'accepte que le H.264 : `reglage.sh codec h264` |
 | La mise à niveau signale une clé d'hôte changée | La caméra a régénéré sa clé : l'outil indique quel fichier effacer |
+
+### La caméra devient rouge
+
+La cause la plus courante est un nom de Wi-Fi inexact : majuscules, espaces et tirets comptent. La caméra ne connaît que le 2,4 GHz.
+
+1. Laissez la caméra branchée au moins 3 minutes, puis débranchez-la et remettez la carte dans l'ordinateur.
+2. Demandez le diagnostic. Il lit le journal de la caméra, explique où la connexion s'est arrêtée et n'écrit rien sur la carte :
+   - Windows (PowerShell administrateur) : `powershell -ExecutionPolicy Bypass -File .\Preparer-carte-SD.ps1 -Diagnostic`
+   - Linux et macOS : `sudo bash preparer-carte-sd.sh --disque sdX --diagnostic`
+3. Si le Wi-Fi est en cause, corrigez `WIFI_SSID` et `WIFI_MOT_DE_PASSE` dans `configuration.txt`, puis lancez la même commande avec `-CorrigerWifi` (Windows) ou `--wifi-seul` (Linux et macOS). Seuls le nom et le mot de passe changent : la carte n'est pas refaite, et `/data` est sauvegardée avant.
+4. Remettez la carte dans la caméra : l'installation reprend seule.
+
+Le rapport `diagnostic-carte-<date>.txt` ne contient aucun mot de passe, mais il contient le nom de votre Wi-Fi : relisez-le avant de le joindre à un ticket.
 
 ## Revenir en arrière
 
@@ -292,7 +308,8 @@ Pour restaurer la carte complète, avec la sauvegarde `sauvegarde-carte-<date>/`
 | `openqiara/` | Sources d'OpenQiara (Go), avec les modifications de cette distribution, dont `cmd/oqsign` (signature) et `internal/sigupdate` (mise à jour signée) |
 | `qiara-plus/` | Sources, outils construits (`dist/`) et suites d'essais de QIARA Plus |
 | `home-assistant/` | Paquets d'alertes (caméra, mise à jour signée) et vue de tableau de bord |
-| `essais/simulateur-windows/` | Simulateur des scripts Windows : faux `wsl.exe` et `usbipd.exe`, 28 scénarios, rejeu sous Linux |
+| `essais/simulateur-windows/` | Simulateur des scripts Windows : faux `wsl.exe` et `usbipd.exe`, 32 scénarios, rejeu sous Linux |
+| `essais/carte-sd/` | Fausse carte SD et essais du contrôle du Wi-Fi, du diagnostic et de la correction (34 essais) |
 | `outils/` | Mesure d'un flux RTSP (H.264 et H.265) |
 
 Le mode d'emploi complet, également présent dans le zip, est [LISEZ-MOI.md](LISEZ-MOI.md). Pour reconstruire le paquet : `sh construire-paquet.sh`. Il faut Go 1.26.12, zig 0.17.0, UPX et zip (`build-arm.sh` refuse d'autres versions de Go et de zig), et les binaires obtenus sont identiques à ceux du paquet.
@@ -309,7 +326,8 @@ Le mode d'emploi complet, également présent dans le zip, est [LISEZ-MOI.md](LI
   - changement de réglage ;
   - reprises après coupure.
 - **Code** : tests Go de la V18 (28 paquets, avec détection des accès concurrents, Go 1.26.12) : 559 réussis, 7 ignorés, 0 échec. Pour la V17 : les paquets touchés, rejoués sous qemu ARMv7 : 371 réussis, 0 échec ; 13 suites QIARA Plus (341 contrôles) sur le vrai shell de la caméra émulé, sans échec ; construction du binaire deux fois avec la même somme SHA-256.
-- **Windows** : les deux scripts sont éprouvés par le simulateur sous Windows PowerShell 5.1 réel (28 scénarios sur 28) sur la V16. Pour la V17 et la V18, seuls les noms de fichiers du paquet ont changé : le simulateur n'a pas été rejoué.
+- **Windows** : les deux scripts sont éprouvés par le simulateur sous Windows PowerShell 5.1 réel (32 scénarios sur 32 sur la V18, le 23/12/2026). La recherche des réseaux Wi-Fi a été essayée sur un vrai PC Windows 11.
+- **Contrôle du Wi-Fi, diagnostic, correction** : 34 essais sur 34 sur une fausse carte SD, dont une écriture en panne (la carte est remise dans son état de départ). Pas encore essayés sur une vraie carte, ni avec le journal réel d'une caméra qui n'a pas trouvé son Wi-Fi.
 - **Reste à confirmer sur du vrai matériel** : la reconnaissance du lecteur de carte par usbipd-win et WSL, macOS, et une première installation complète par un autre utilisateur.
 
 Retours bienvenus par les [issues](../../issues) du dépôt.

@@ -16,7 +16,9 @@ param(
   [string]$Paquet = $(foreach ($c in (Join-Path (Split-Path $PSScriptRoot -Parent) 'OpenQIARA-Claude-V18.zip'),
                                      (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'paquet\OpenQIARA-Claude-V18.zip')) {
                         if (Test-Path -LiteralPath $c) { $c; break } }),
-  [string]$Travail = (Join-Path $PSScriptRoot ('travail-' + (Get-Date -Format 'yyyyMMdd-HHmmss')))
+  [string]$Travail = (Join-Path $PSScriptRoot ('travail-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))),
+  # compte sans droits d'administrateur : retire le controle « administrateur » des copies d'essai (les outils sont factices)
+  [switch]$SansAdministrateur
 )
 $ErrorActionPreference = 'Stop'
 $utf8 = New-Object Text.UTF8Encoding($false)
@@ -41,7 +43,13 @@ Ecrire "faux outils compiles : $faux (wsl.exe, usbipd.exe)"
 function Deballer($dest) {
   New-Item -ItemType Directory -Force -Path $dest | Out-Null
   Expand-Archive -LiteralPath $Paquet -DestinationPath $dest -Force
-  return (Join-Path $dest 'OpenQIARA-Claude-V18')
+  $dossier = Join-Path $dest 'OpenQIARA-Claude-V18'
+  if ($SansAdministrateur) {
+    $f = Join-Path $dossier 'Preparer-carte-SD.ps1'; $t = [IO.File]::ReadAllText($f)
+    if (-not $t.Contains('if (-not $admin) {')) { throw 'controle administrateur introuvable dans Preparer-carte-SD.ps1' }
+    [IO.File]::WriteAllText($f, $t.Replace('if (-not $admin) {', 'if ($false) {'), (New-Object Text.UTF8Encoding($true)))
+  }
+  return $dossier
 }
 $pkg = Deballer (Join-Path $Travail 'paquet')
 $pkgAccent = Deballer (Join-Path $Travail "Téléchargements\Dossier d'été (copie)")
@@ -99,6 +107,10 @@ $scenarios = @(
   @{ Nom = 'P18-e2fsprogs-impossible'; Script = $P; Args = "BusId=2-3;Configuration=$conf"; Env = @{ SIM_E2FS = 'ko' }; Attendu = @('echec:e2fsprogs', 'sans:usbipd bind', 'temp-efface') }
   @{ Nom = 'P19-paquet-dossier-accent-apostrophe'; Script = $P; Args = "BusId=2-3;Configuration=$conf"; Paquet = $pkgAccent; Attendu = @('succes', 'sequence-carte', 'cd-ok', 'pas-alerte') }
   @{ Nom = 'P20-partage-refuse'; Script = $P; Args = "BusId=2-3;Configuration=$conf"; Env = @{ SIM_BIND = 'ko' }; Attendu = @('echec:usbipd bind a echoue', 'sans:usbipd attach', 'veille-arretee', 'usb-final:Not shared') }
+  @{ Nom = 'P21-diagnostic-sans-configuration'; Script = $P; Args = "BusId=2-3;Diagnostic;Configuration=$Travail\absente.txt"; Attendu = @('succes', 'sequence-carte', 'arg:--diagnostic', 'sans:--configuration', 'pas-alerte') }
+  @{ Nom = 'P22-corriger-wifi-sans-cle'; Script = $P; Args = "BusId=2-3;CorrigerWifi;Configuration=$confSansCle"; Attendu = @('succes', 'sequence-carte', 'arg:--wifi-seul', 'arg:--configuration') }
+  @{ Nom = 'P23-deux-modes-refuses'; Script = $P; Args = "BusId=2-3;CorrigerWifi;Diagnostic;Configuration=$conf"; Attendu = @('echec:pas les deux', 'sans:usbipd') }
+  @{ Nom = 'P24-diagnostic-en-echec'; Script = $P; Args = "BusId=2-3;Diagnostic"; Env = @{ SIM_OUTIL = '1' }; Attendu = @('echec:le diagnostic de la carte a echoue', 'avec:usbipd detach', 'avec:usbipd unbind', 'veille-arretee') }
   @{ Nom = 'M01-nominal'; Script = $M; Args = "Configuration=$conf;Camera=192.168.1.50"; Attendu = @('succes-m', 'outil:mettre-a-niveau.sh', 'arg:--camera 192.168.1.50', 'cle-interne', 'avec:mkdir -p -m 700 /root/.oqc-cle-', 'avec:chmod 600 /root/.oqc-cle-', 'avec:rm -rf /root/.oqc-cle-', 'pas-alerte', 'cd-ok') }
   @{ Nom = 'M02-essai'; Script = $M; Args = "Configuration=$conf;Essai"; Attendu = @('succes-m', 'arg:--essai') }
   @{ Nom = 'M03-cle-privee-absente'; Script = $M; Args = "Configuration=$conf"; Profil = $profilSansPrivee; Attendu = @('echec:cle privee introuvable', 'sans:OUTIL') }
@@ -155,8 +167,8 @@ foreach ($s in $scenarios) {
   # recherche sensible a la casse (« OUTIL » ne doit pas trouver le dossier « faux-outils »)
   function Pos($motif) { for ($i = 0; $i -lt $lis.Count; $i++) { if ($lis[$i] -clike "*$motif*") { return $i } }; return -1 }
   $usbFin = ((Get-Content (Join-Path $d 'etat-usb.txt')) | Where-Object { $_ -like '2-3=*' }) -replace '^2-3=', ''
-  $tempRestes = @(Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $d -Filter 'oqc-configuration-*.txt' -ErrorAction SilentlyContinue)
-  if ($tempRestes.Count -gt 0) { $pb.Add('fichier temporaire de configuration non efface') }
+  $tempRestes = @(Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $d -Filter 'oqc-*-*.txt' -ErrorAction SilentlyContinue)
+  if ($tempRestes.Count -gt 0) { $pb.Add('fichier temporaire non efface') }
   if ($tout -match 'ALERTE|EXCEPTION|exception non rattrapee') {
     $al = @($lis | Where-Object { $_ -match 'ALERTE|EXCEPTION|exception' }) -join ' / '
     if ($s.Attendu -contains 'pas-alerte') { $pb.Add("alerte : $al") } else { $pb.Add("(info) $al") }

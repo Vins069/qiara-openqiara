@@ -22,7 +22,7 @@ cp "$ICI/openqiara/scripts/camera_boot.sh" "$OUT/camera/boot.sh"
 cp "$ICI/camera/oqc/installer.sh" "$ICI/camera/oqc/services-cloud.sh" "$ICI/camera/oqc/reglage.sh" "$OUT/camera/"
 chmod 755 "$OUT/camera/"*
 for f in "$OUT/camera/"*.sh; do sh -n "$f" || { echo "syntaxe : $f"; exit 1; }; done
-cp "$ICI/installation/configuration.txt" "$ICI/installation/commun.sh" "$ICI/installation/preparer-carte-sd.sh" "$ICI/installation/mettre-a-niveau.sh" "$OUT/"
+cp "$ICI/installation/configuration.txt" "$ICI/installation/commun.sh" "$ICI/installation/wifi.sh" "$ICI/installation/preparer-carte-sd.sh" "$ICI/installation/mettre-a-niveau.sh" "$OUT/"
 cp "$ICI/installation/"*.ps1 "$OUT/" 2>/dev/null || true
 chmod 755 "$OUT/preparer-carte-sd.sh" "$OUT/mettre-a-niveau.sh"
 cp -r "$ICI/home-assistant/." "$OUT/home-assistant/" 2>/dev/null || true

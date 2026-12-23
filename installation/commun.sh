@@ -40,6 +40,15 @@ dossier_utilisateur() {
   printf '%s' "${d:-$HOME}"
 }
 
+# cfg_verifier_wifi : nom et mot de passe du Wi-Fi (preparation de la carte, ou correction du Wi-Fi seul).
+cfg_verifier_wifi() {
+  WIFI_SSID=$(cfg WIFI_SSID ""); WIFI_PASS=$(cfg WIFI_MOT_DE_PASSE "")
+  [ -n "$WIFI_SSID" ] || err "WIFI_SSID est vide"
+  [ "$(printf '%s' "$WIFI_SSID" | wc -c)" -le 32 ] || err "WIFI_SSID : un nom de Wi-Fi fait 32 octets au plus (une lettre accentuee en compte deux)"
+  [ -n "$WIFI_PASS" ] || err "WIFI_MOT_DE_PASSE est vide"
+  [ ${#WIFI_PASS} -ge 8 ] && [ ${#WIFI_PASS} -le 64 ] || err "WIFI_MOT_DE_PASSE : un mot de passe WPA2 fait de 8 a 64 caracteres (lu : ${#WIFI_PASS})"
+}
+
 # cfg_verifier mode : controle les valeurs (mode = carte ou ssh) et pose les variables normalisees.
 cfg_verifier() {
   CODEC=$(cfg CODEC h265); DETECTION=$(cfg DETECTION_INTERNE oui); REGLAGES=$(cfg REGLAGES_IMAGE deverrouilles)
@@ -64,10 +73,7 @@ cfg_verifier() {
   CLE=$(cfg CLE_SSH_PUBLIQUE "")
   case "$CLE" in "~"|"~/"*) CLE="$(dossier_utilisateur)${CLE#\~}";; esac
   if [ "$1" = carte ]; then
-    WIFI_SSID=$(cfg WIFI_SSID ""); WIFI_PASS=$(cfg WIFI_MOT_DE_PASSE "")
-    [ -n "$WIFI_SSID" ] || err "WIFI_SSID est vide"
-    [ -n "$WIFI_PASS" ] || err "WIFI_MOT_DE_PASSE est vide"
-    [ ${#WIFI_PASS} -ge 8 ] && [ ${#WIFI_PASS} -le 64 ] || err "WIFI_MOT_DE_PASSE : un mot de passe WPA2 fait de 8 a 64 caracteres (lu : ${#WIFI_PASS})"
+    cfg_verifier_wifi
     [ -n "$CLE" ] || err "CLE_SSH_PUBLIQUE est vide : sans cle, personne ne pourra se connecter a la camera"
     MQTT_SERVEUR=$(cfg MQTT_SERVEUR ""); MQTT_PORT=$(entier_normal MQTT_PORT "$(cfg MQTT_PORT 1883)") || exit 1
     [ -n "$MQTT_SERVEUR" ] || err "MQTT_SERVEUR est vide"

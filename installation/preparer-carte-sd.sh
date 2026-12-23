@@ -9,6 +9,9 @@
 #        --essai          controle tout, n'ecrit rien
 #        --remplacer      accepte une carte qui porte deja OpenQiara (sa configuration est sauvegardee puis remplacee ;
 #                         pour garder capteurs et reglages, preferer mettre-a-niveau.sh par SSH)
+#        --diagnostic     la camera devient rouge ou reste introuvable : lit son journal et explique, sans rien ecrire
+#        --wifi-seul      corrige seulement le nom et le mot de passe du Wi-Fi d'une carte deja preparee
+#        --reseaux f      liste des reseaux captes, ecrite par Preparer-carte-SD.ps1 (sous Linux : lue par nmcli)
 #
 # Ce qui est ecrit (rien d'autre n'est touche) :
 #   p1 (systeme)  /etc/init.d/rcS.real : lancement de /data/boot.sh au demarrage, journal ext4 garde sur /data
@@ -22,8 +25,9 @@
 set -euo pipefail
 ICI="$(cd "$(dirname "$0")" && pwd)"
 . "$ICI/commun.sh"
+. "$ICI/wifi.sh"
 
-DISQUE=""; IMAGE=""; CONF="$ICI/configuration.txt"; PAQUET="$ICI/camera"; OUI=0; ESSAI=0; REMPLACER=0
+DISQUE=""; IMAGE=""; CONF="$ICI/configuration.txt"; PAQUET="$ICI/camera"; OUI=0; ESSAI=0; REMPLACER=0; MODE=carte; RESEAUX=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --disque) DISQUE=$2; shift 2;;
@@ -33,7 +37,10 @@ while [ $# -gt 0 ]; do
     --oui) OUI=1; shift;;
     --essai) ESSAI=1; shift;;
     --remplacer) REMPLACER=1; shift;;
-    -h|--aide) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
+    --diagnostic) MODE=diagnostic; shift;;
+    --wifi-seul) MODE=wifi; shift;;
+    --reseaux) RESEAUX=$2; shift 2;;
+    -h|--aide) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
     *) err "option inconnue : $1 (voir --aide)";;
   esac
 done
@@ -53,10 +60,15 @@ DEBUGFS=$(outil debugfs); MKE2FS=$(outil mke2fs); E2FSCK=$(outil e2fsck); DUMPE2
 existe() { "$DEBUGFS" -R "stat $2" "$1" 2>/dev/null | grep -q '^Inode:'; }   # debugfs rend 0 meme sur un fichier absent
 [ -n "$DEBUGFS" ] && [ -n "$MKE2FS" ] && [ -n "$E2FSCK" ] && [ -n "$DUMPE2FS" ] || err "outils ext4 introuvables (debugfs, mke2fs, e2fsck). Linux/WSL : sudo apt install e2fsprogs ; macOS : brew install e2fsprogs"
 
-msg "=== OpenQIARA Claude V18 : preparation de la carte SD ==="
-cfg_charger "$CONF"; cfg_verifier carte
+case "$MODE" in
+  diagnostic) msg "=== OpenQIARA Claude V18 : diagnostic de la carte SD (lecture seule) ===";;
+  wifi) msg "=== OpenQIARA Claude V18 : correction du Wi-Fi de la carte SD ==="; cfg_charger "$CONF"; cfg_verifier_wifi;;
+  *) msg "=== OpenQIARA Claude V18 : preparation de la carte SD ==="; cfg_charger "$CONF"; cfg_verifier carte;;
+esac
+if [ "$MODE" = carte ]; then
 ok "configuration lue : Wi-Fi « $WIFI_SSID », MQTT $MQTT_SERVEUR:$MQTT_PORT, $CODEC a $DEBIT bit/s, image cle reglage $IMAGE_CLE (1 = chaque seconde), QIARA Plus $QIARA_PLUS"
 paquet_verifier "$PAQUET"
+fi
 
 # ---------------------------------------------------------------- partitions
 BOUCLES=""
@@ -105,9 +117,13 @@ if [ -z "$IMAGE" ] && command -v findmnt >/dev/null 2>&1; then
   for p in "$P1" "$P2" "$P3"; do findmnt -rno TARGET "$p" >/dev/null 2>&1 && MONTEES="$MONTEES $p"; done
 fi
 if [ -n "$MONTEES" ]; then
-  if [ "$ESSAI" = 1 ]; then info "partitions montees par l'ordinateur :$MONTEES (elles seront demontees hors --essai)"
+  if [ "$ESSAI" = 1 ] || [ "$MODE" = diagnostic ]; then info "partitions montees par l'ordinateur :$MONTEES (elles seront demontees hors --essai)"
   else for p in $MONTEES; do umount "$p" 2>/dev/null || err "$p ne se demonte pas (fichier ouvert dans un explorateur ?) : fermer les fenetres de la carte, puis relancer ; rien n'a ete ecrit"; info "$p demontee"; done; fi
 fi
+case "$MODE" in
+  diagnostic) carte_diagnostic; exit 0;;
+  wifi) carte_wifi_seul || exit 1; exit 0;;
+esac
 P3_MONTEE=0; case " $MONTEES " in *" $P3 "*) P3_MONTEE=1;; esac
 if [ "$ESSAI" = 1 ] && [ "$P3_MONTEE" = 1 ]; then info "controle e2fsck de $P3 saute en --essai (partition montee)"
 else "$E2FSCK" -n "$P3" >/dev/null 2>&1 || err "$P3 (/media) presente des erreurs : la reparer d'abord ($E2FSCK -f $P3, avec sudo), puis relancer ; rien n'a ete ecrit"; fi
@@ -116,6 +132,9 @@ if existe "$P2" /openqiara.json; then
   [ "$REMPLACER" = 1 ] || err "cette carte porte deja OpenQiara (/data/openqiara.json). Pour garder capteurs et reglages, utiliser mettre-a-niveau.sh par SSH ; pour repartir de zero, ajouter --remplacer"
   info "carte deja sous OpenQiara : sa configuration est sauvegardee puis remplacee (--remplacer)"
 fi
+
+# ---------------------------------------------------------------- nom du Wi-Fi compare aux reseaux captes
+wifi_controler "$WIFI_SSID"; wifi_proposer
 
 # ---------------------------------------------------------------- fichiers prepares
 F=$TMP/data; mkdir -p "$F"
@@ -171,6 +190,7 @@ done
 TOTAL2=$(du -sk "$F" "$TMP/dossiers" | awk '{t+=$1} END {print t}')
 [ "$TOTAL2" -le 12288 ] || err "les fichiers a poser sur /data font $TOTAL2 Kio, plus que les 12 Mio prevus : rien n'a ete ecrit"
 
+wifi_rappel
 if [ "$ESSAI" = 1 ]; then msg "=== essai : tout est pret, rien n'a ete ecrit ==="; exit 0; fi
 if [ "$OUI" != 1 ]; then
   printf 'La carte va etre modifiee (/data reformatee). Continuer ? [o/N] '; read -r r
@@ -257,4 +277,5 @@ msg "1. Ejecter la carte, la remettre dans la camera, brancher la camera."
 msg "2. Premier demarrage : environ 2 min ; l'installation se termine seule (QIARA Plus, version complete, services du cloud),"
 msg "   puis la camera redemarre une fois (10 a 15 min en tout). Rapport : /media/oqc/rapport.txt (sh /media/oqc/installer.sh etat)."
 msg "3. Trouver la camera sur le reseau (box, ou : arp -a), ouvrir http://<adresse de la camera> et choisir le mot de passe admin."
+msg "   Voyant rouge, ou camera introuvable apres 15 min : remettre la carte ici et lancer l'outil avec --diagnostic (-Diagnostic sous Windows)."
 msg "4. Dans Home Assistant : les entites arrivent seules par MQTT ; copier le paquet home-assistant/ (voir LISEZ-MOI)."

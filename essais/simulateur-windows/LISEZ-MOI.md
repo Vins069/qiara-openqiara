@@ -4,14 +4,17 @@ Il essaie les deux scripts Windows du paquet, `Preparer-carte-SD.ps1` et `Mettre
 
 ## Moitié Windows : `Simulateur-Windows.ps1`
 
-Le paquet `OpenQIARA-Claude-V17.zip` (ou V15) est décompressé comme le ferait l'utilisateur. Les deux vrais scripts tournent ensuite sous Windows PowerShell 5.1, chacun dans un processus neuf, sur 28 scénarios :
+Le paquet `OpenQIARA-Claude-V17.zip` (ou V15) est décompressé comme le ferait l'utilisateur. Les deux vrais scripts tournent ensuite sous Windows PowerShell 5.1, chacun dans un processus neuf, sur 32 scénarios :
 
 - le cas normal et le choix interactif du lecteur ;
 - un lecteur déjà partagé, déjà attaché, un partage ou un attachement refusé ;
 - une carte absente, deux disques, un noyau WSL trop ancien, WSL ou usbipd-win absent ;
 - une configuration ou une clé absente, une installation de e2fsprogs impossible, l'outil en échec ;
 - un nom d'utilisateur avec accent, apostrophe et espace, un paquet rangé dans `Téléchargements\Dossier d'été (copie)` ;
+- le diagnostic et la correction du Wi-Fi (`-Diagnostic`, `-CorrigerWifi`), sans configuration ou sans clé SSH ;
 - l'équivalent pour la mise à niveau par SSH.
+
+Sur un compte sans droits d'administrateur, ajouter `-SansAdministrateur` : le contrôle correspondant est retiré des copies d'essai seulement.
 
 Pour cela, les scripts trouvent en tête du PATH un faux `wsl.exe` et un faux `usbipd.exe`. Ce sont de vrais programmes, compilés sur place à partir de `FauxOutils.cs` par le compilateur C# de .NET Framework fourni avec Windows. Ils imitent les vrais outils :
 

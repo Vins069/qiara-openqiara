@@ -1,4 +1,4 @@
-# OpenQIARA Claude V17 et QIARA Plus v10
+# OpenQIARA Claude V18 et QIARA Plus v10
 
 Distribution prête à l'emploi d'[OpenQiara](https://github.com/Caligone/openqiara) pour les caméras Qiara (modèle rond à cache, « HOMELABCAM ») reliées à Home Assistant. Elle s'installe en copiant un paquet sur la carte microSD de la caméra, ou par SSH sur une caméra qui fait déjà tourner OpenQiara. La caméra termine ensuite l'installation seule, puis rédige un rapport.
 
@@ -59,7 +59,7 @@ Une caméra sous V15 passe à la V16 par `mettre-a-niveau.sh` (§ 2 b) : capteur
 Ouvrir `configuration.txt` et le remplir :
 
 - **toujours** : la clé SSH et le courtier MQTT (l'adresse seule, par exemple `192.168.1.10`) ;
-- **pour la carte SD** : le Wi-Fi ;
+- **pour la carte SD** : le Wi-Fi, avec son nom exact (majuscules, espaces et tirets comptent). L'outil le compare aux réseaux captés par l'ordinateur, quand celui-ci en donne la liste ;
 - **pour la mise à niveau** : l'adresse de la caméra.
 
 Les réglages par défaut sont ceux qui ont fait leurs preuves sur une caméra réelle : H.265, 2,5 Mbit/s, une image clé par seconde, services du cloud neutralisés, réglages d'image déverrouillés, QIARA Plus.
@@ -82,6 +82,19 @@ L'outil reconnaît la carte avant toute autre action, et refuse un disque qui n'
 Ce qui est repris de l'ancien /data : **l'appairage radio d'origine** (les capteurs réapparaissent sans nouvel appairage), la licence de la détection de personnes (`iv_license`), les clés du constructeur (`passphrase`, `video.key`, `ssl/`), les réglages d'image de l'application Qiara et les microgiciels des capteurs.
 
 Ajouter `--essai` pour tout contrôler sans rien écrire.
+
+### La caméra devient rouge
+
+La cause la plus courante est un nom de Wi-Fi inexact : majuscules, espaces et tirets comptent. La caméra ne connaît que le 2,4 GHz.
+
+1. Laissez la caméra branchée au moins 3 minutes, puis débranchez-la et remettez la carte dans l'ordinateur.
+2. Demandez le diagnostic. Il lit le journal de la caméra, explique où la connexion s'est arrêtée et n'écrit rien sur la carte :
+   - Windows (PowerShell administrateur) : `powershell -ExecutionPolicy Bypass -File .\Preparer-carte-SD.ps1 -Diagnostic`
+   - Linux et macOS : `sudo bash preparer-carte-sd.sh --disque sdX --diagnostic`
+3. Si le Wi-Fi est en cause, corrigez `WIFI_SSID` et `WIFI_MOT_DE_PASSE` dans `configuration.txt`, puis lancez la même commande avec `-CorrigerWifi` (Windows) ou `--wifi-seul` (Linux et macOS). Seuls le nom et le mot de passe changent : la carte n'est pas refaite, et `/data` est sauvegardée avant.
+4. Remettez la carte dans la caméra : l'installation reprend seule.
+
+Le rapport `diagnostic-carte-<date>.txt` ne contient aucun mot de passe, mais il contient le nom de votre Wi-Fi : relisez-le avant de le joindre à un ticket.
 
 ## 2 b. Caméra déjà sous OpenQiara : mise à niveau par SSH
 
