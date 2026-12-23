@@ -1,8 +1,8 @@
-# OpenQIARA Claude V17 et QIARA Plus v10
+# OpenQIARA Claude V18 et QIARA Plus v10
 
 Distribution prête à l'emploi d'[OpenQiara](https://github.com/Caligone/openqiara) pour les caméras **Qiara**, le modèle rond à cache (« HOMELABCAM »). Elle remet la caméra et ses capteurs 868 MHz en service **en local, dans Home Assistant**, sans le cloud Qiara, arrêté depuis octobre 2025.
 
-**Télécharger** : [paquet/OpenQIARA-Claude-V17.zip](paquet/OpenQIARA-Claude-V17.zip). Son empreinte SHA-256 est dans [paquet/OpenQIARA-Claude-V17.zip.sha256](paquet/OpenQIARA-Claude-V17.zip.sha256). La [dernière release](../../releases/latest) porte la version signée pour la mise à jour automatique (`update.json`, `update.json.sig`, `openqiarad-claude-v17`) et l'outil `oqsign`.
+**Télécharger** : [paquet/OpenQIARA-Claude-V18.zip](paquet/OpenQIARA-Claude-V18.zip). Son empreinte SHA-256 est dans [paquet/OpenQIARA-Claude-V18.zip.sha256](paquet/OpenQIARA-Claude-V18.zip.sha256). La [dernière release](../../releases/latest) porte la version signée pour la mise à jour automatique (`update.json`, `update.json.sig`, `openqiarad-claude-v18`) et l'outil `oqsign`.
 
 ## Qu'est-ce que c'est ?
 
@@ -10,15 +10,41 @@ Le kit Qiara comprend une caméra, des détecteurs d'ouverture et de mouvement, 
 
 [OpenQiara](https://github.com/Caligone/openqiara), écrit par Caligone, remplace la partie cloud par un petit programme qui tourne directement sur la caméra. Il pilote la radio des capteurs, fait tourner l'alarme et publie tout dans Home Assistant par MQTT.
 
-**OpenQIARA Claude V17** reprend OpenQiara v0.1.0-rc.23 et y ajoute la vidéo H.265, les réglages d'image, la santé de la caméra, une installation sans édition à la main et, depuis la V17, la mise à jour automatique signée. **QIARA Plus v10** est une couche de fiabilité installée à côté : elle relance ce qui se bloque et permet de revenir en arrière après une mise à jour ratée.
+**OpenQIARA Claude V18** reprend OpenQiara v0.1.0-rc.23 et y ajoute la vidéo H.265, les réglages d'image, la santé de la caméra, une installation sans édition à la main et, depuis la V17, la mise à jour automatique signée. **QIARA Plus v10** est une couche de fiabilité installée à côté : elle relance ce qui se bloque et permet de revenir en arrière après une mise à jour ratée.
 
 ```
  Capteurs 868 MHz ──radio──► Caméra Qiara ──MQTT──► Home Assistant (+ Alarmo)
- (ouverture, mouvement,      OpenQIARA Claude V17
+ (ouverture, mouvement,      OpenQIARA Claude V18
   sirène, clavier)           QIARA Plus v10       ──RTSP──► Frigate, go2rtc, lecteur vidéo
 ```
 
 Rien ne sort de votre réseau : ni image, ni donnée de capteur. La seule connexion voulue vers Internet est la lecture, toutes les 12 heures, de la dernière version signée publiée sur GitHub (mise à jour automatique, coupable à tout moment).
+
+## Nouveau dans la V18
+
+La vidéo ne change pas : H.265, débit et réglages d'image sont ceux de la V17. Plusieurs de ces points viennent des versions rc.28 à rc.35 d'OpenQiara, le projet de Caligone.
+
+### Sécurité
+
+- **Autres sites refusés** : une page web ouverte dans un navigateur de la maison ne peut plus envoyer d'ordre à la caméra (désarmement, codes du clavier), ni lire ses réponses. Les scripts, Home Assistant et l'interface de la caméra ne changent pas (reprise de la rc.35).
+- **Failles connues** : construction avec Go 1.26.12 et bibliothèques à jour. `govulncheck` en trouvait 7 dans la V17, il en reste 1 : elle concerne la bibliothèque utilisée par HomeKit et n'a pas de correctif publié.
+
+### Alarme et capteurs
+
+- **Capteur muet = « indisponible »** dans Home Assistant : le détecteur et les entités de pile suivent la liaison radio (30 minutes de silence pour la sirène, 26 heures pour les autres). Une automatisation peut donc prévenir d'une pile morte (reprise adaptée de la rc.30).
+- **La sirène reste toujours commandable** : Home Assistant n'envoie aucun ordre à une entité indisponible. Une sirène crue muette à tort reçoit donc quand même l'ordre de sonner.
+- **« Pile faible » de la sirène** : nouvelle entité, vraie à 20 % ou moins (rc.30).
+- **Sirène muette** : la caméra l'interroge au lieu de redémarrer pour rien (rc.28).
+
+Avec Alarmo, un capteur indisponible est ignoré, sauf si l'option « Trigger when unavailable » de ce capteur est cochée (décochée par défaut).
+
+### Démarrage
+
+- **La vidéo attend le Wi-Fi** jusqu'à 2 minutes, en arrière-plan, sans retarder la radio de l'alarme (rc.29). Ce point est dans `boot.sh` : il concerne les installations neuves et les mises à niveau par SSH, pas la mise à jour automatique.
+
+### Passer de la V17 à la V18
+
+Une caméra sous V17 l'installe d'elle-même à la vérification suivante (toutes les 12 heures), alarme désarmée, si la mise à jour signée est active. À la main : mise à niveau SSH (étape 5b).
 
 ## Nouveau dans la V17
 
@@ -99,12 +125,12 @@ Comptez 30 minutes, dont 10 à 15 où la caméra travaille seule.
 
 ### Étape 1 : télécharger et vérifier le paquet
 
-1. Téléchargez [OpenQIARA-Claude-V17.zip](paquet/OpenQIARA-Claude-V17.zip) et [son fichier .sha256](paquet/OpenQIARA-Claude-V17.zip.sha256) dans le même dossier.
+1. Téléchargez [OpenQIARA-Claude-V18.zip](paquet/OpenQIARA-Claude-V18.zip) et [son fichier .sha256](paquet/OpenQIARA-Claude-V18.zip.sha256) dans le même dossier.
 2. Vérifiez que le fichier n'a pas été abîmé. La commande doit répondre « OK », ou afficher la même empreinte que le fichier `.sha256` :
-   - Linux : `sha256sum -c OpenQIARA-Claude-V17.zip.sha256`
-   - macOS : `shasum -a 256 -c OpenQIARA-Claude-V17.zip.sha256`
-   - Windows (PowerShell) : `Get-FileHash .\OpenQIARA-Claude-V17.zip -Algorithm SHA256`
-3. Décompressez le zip. Vous obtenez un dossier `OpenQIARA-Claude-V17` : toutes les commandes suivantes se lancent depuis ce dossier.
+   - Linux : `sha256sum -c OpenQIARA-Claude-V18.zip.sha256`
+   - macOS : `shasum -a 256 -c OpenQIARA-Claude-V18.zip.sha256`
+   - Windows (PowerShell) : `Get-FileHash .\OpenQIARA-Claude-V18.zip -Algorithm SHA256`
+3. Décompressez le zip. Vous obtenez un dossier `OpenQIARA-Claude-V18` : toutes les commandes suivantes se lancent depuis ce dossier.
 
 ### Étape 2 : préparer Home Assistant
 
@@ -269,10 +295,12 @@ Pour restaurer la carte complète, avec la sauvegarde `sauvegarde-carte-<date>/`
 | `essais/simulateur-windows/` | Simulateur des scripts Windows : faux `wsl.exe` et `usbipd.exe`, 28 scénarios, rejeu sous Linux |
 | `outils/` | Mesure d'un flux RTSP (H.264 et H.265) |
 
-Le mode d'emploi complet, également présent dans le zip, est [LISEZ-MOI.md](LISEZ-MOI.md). Pour reconstruire le paquet : `sh construire-paquet.sh`. Il faut Go 1.26.11, zig 0.17.0, UPX et zip (`build-arm.sh` refuse d'autres versions de Go et de zig), et les binaires obtenus sont identiques à ceux du paquet.
+Le mode d'emploi complet, également présent dans le zip, est [LISEZ-MOI.md](LISEZ-MOI.md). Pour reconstruire le paquet : `sh construire-paquet.sh`. Il faut Go 1.26.12, zig 0.17.0, UPX et zip (`build-arm.sh` refuse d'autres versions de Go et de zig), et les binaires obtenus sont identiques à ceux du paquet.
 
 ## État des essais
 
+- **Caméra réelle, V18** : installée le 23/12/2026 sur la caméra de l'auteur, alarme désarmée, essai puis validation par QIARA Plus (4 minutes), sans coupure du Wi-Fi. Contrôlés après, cache ouvert : H.265 1080p, 592 images lues en 20 secondes, aucune erreur de décodage. Armement et désarmement au clavier avec Alarmo réussis. La détection de personnes sous alarme et un déclenchement réel n'ont pas été essayés avec cette version.
+- **Banc, V18** : V17 et V18 comparées sur un noyau ARM complet émulé (flux H.265 en RTSP et HLS, capteurs, sirène, cache, coupure du courtier MQTT) ; deux relectures indépendantes ; aller et retour V17/V18 avec une configuration identique.
 - **Caméra réelle, V17** : installée le 21/11/2026 sur la caméra de l'auteur par la mise à niveau manuelle, alarme désarmée, essai puis validation par QIARA Plus (4 minutes). Contrôlés après : journal sans erreur, mémoire normale, vidéo H.265 à 2,5 Mbit/s réglée, capteurs, sirène et clavier joignables, 93 entités disponibles dans Home Assistant. L'image n'a pas été contrôlée à cette occasion (cache fermé). La première vérification de mise à jour signée répond « dépôt injoignable » tant qu'aucune release signée n'est publiée : comportement attendu.
 - **Caméra réelle, V16** : le code de la V16 tourne sur la caméra de l'auteur (H.265 à 2,5 Mbit/s, QIARA Plus, clavier avec Alarmo), après deux relectures indépendantes du code et une batterie d'essais (tests Go sur la vraie racine ARM, flux H.265 réel servi, flux H.264 inattendu écarté, retour arrière vers la version précédente, coupures de courant).
 - **Banc d'essai neuf**, avec une carte d'origine simulée et qemu-arm :
@@ -280,8 +308,8 @@ Le mode d'emploi complet, également présent dans le zip, est [LISEZ-MOI.md](LI
   - mise à niveau par SSH d'une caméra sous OpenQiara rc22, d'une caméra sous V15, et relance ;
   - changement de réglage ;
   - reprises après coupure.
-- **Code** : tests Go (28 paquets, avec détection des accès concurrents, Go 1.26.11) : 542 réussis, 7 ignorés, 0 échec ; les mêmes paquets touchés, rejoués sous qemu ARMv7 : 371 réussis, 0 échec ; 13 suites QIARA Plus (341 contrôles) sur le vrai shell de la caméra émulé, sans échec ; construction du binaire deux fois avec la même somme SHA-256.
-- **Windows** : les deux scripts sont éprouvés par le simulateur sous Windows PowerShell 5.1 réel (28 scénarios sur 28) sur la V16. Pour la V17, seuls les noms de fichiers du paquet ont changé : le simulateur n'a pas été rejoué.
+- **Code** : tests Go de la V18 (28 paquets, avec détection des accès concurrents, Go 1.26.12) : 559 réussis, 7 ignorés, 0 échec. Pour la V17 : les paquets touchés, rejoués sous qemu ARMv7 : 371 réussis, 0 échec ; 13 suites QIARA Plus (341 contrôles) sur le vrai shell de la caméra émulé, sans échec ; construction du binaire deux fois avec la même somme SHA-256.
+- **Windows** : les deux scripts sont éprouvés par le simulateur sous Windows PowerShell 5.1 réel (28 scénarios sur 28) sur la V16. Pour la V17 et la V18, seuls les noms de fichiers du paquet ont changé : le simulateur n'a pas été rejoué.
 - **Reste à confirmer sur du vrai matériel** : la reconnaissance du lecteur de carte par usbipd-win et WSL, macOS, et une première installation complète par un autre utilisateur.
 
 Retours bienvenus par les [issues](../../issues) du dépôt.
@@ -289,7 +317,7 @@ Retours bienvenus par les [issues](../../issues) du dépôt.
 ## Limites connues
 
 - **HomeKit** : H.264 seulement.
-- **Mise à jour signée** : elle ne vérifie la vidéo qu'à cache ouvert, ne relance jamais alarme armée et ne protège pas la première installation de la V17. Le Wi-Fi de la caméra peut décrocher plusieurs minutes pendant le téléchargement de 15 Mo (constaté une fois) : QIARA Plus le rétablit.
+- **Mise à jour signée** : elle ne vérifie la vidéo qu'à cache ouvert, ne relance jamais alarme armée et ne protège pas une première installation à la main. Le Wi-Fi de la caméra peut décrocher plusieurs minutes pendant le téléchargement de 15 Mo (constaté une fois) : QIARA Plus le rétablit.
 - **Une seule caméra par Home Assistant** : OpenQiara donne des identifiants fixes à ses entités.
 - **Flux RTSP** : il n'a pas de mot de passe ; toute machine du réseau local peut le lire. Coupez-le dans l'interface web si vous ne vous en servez pas.
 - **Adresse du courtier MQTT** : IPv4 ou nom, pas d'IPv6. Le TLS se règle ensuite dans l'interface web de la caméra.
@@ -298,5 +326,5 @@ Retours bienvenus par les [issues](../../issues) du dépôt.
 
 - Licence MIT, voir [LICENSE](LICENSE).
 - OpenQiara : © Caligone et contributeurs ([dépôt d'origine](https://github.com/Caligone/openqiara)). Merci à lui : sans son travail, rien de ceci n'existerait. Les améliorations lui sont proposées dans le [ticket #64](https://github.com/Caligone/openqiara/issues/64) et par des PR successives (première : [#72](https://github.com/Caligone/openqiara/pull/72)).
-- OpenQIARA Claude V17 et QIARA Plus v10 : © 2026 Vins069. Écrits avec Claude (Anthropic).
+- OpenQIARA Claude V18 et QIARA Plus v10 : © 2026 Vins069. Écrits avec Claude (Anthropic).
 - Projet indépendant, affilié ni à Qiara, ni à Cofidur, ni à Free.
