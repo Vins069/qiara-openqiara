@@ -10,6 +10,17 @@ Par rapport à OpenQiara v0.1.0-rc.23, elle apporte :
 - **une meilleure résistance** aux coupures du Wi-Fi et de l'alimentation ;
 - **QIARA Plus**, une couche de fiabilité : lanceur à quatre emplacements (factory, prev, good, new), surveillant, mise à jour avec essai puis retour arrière automatique.
 
+**Nouveau dans la V18** (par rapport à la V17) :
+
+- **protection contre les autres sites** : une page web ouverte dans un navigateur de la maison ne peut plus envoyer d'ordre à la caméra (désarmement, codes du clavier) ni lire ses réponses (reprise d'OpenQiara rc.35) ;
+- **capteur muet = indisponible** dans Home Assistant : le détecteur, sa batterie et celle de la sirène passent « indisponible » quand la radio ne les entend plus (30 min pour la sirène, 26 h pour les autres). La sirène elle-même reste toujours commandable : Home Assistant n'envoie aucun ordre à une entité indisponible (reprise adaptée de la rc.30) ;
+- **« Pile faible » de la sirène**, à 20 % ou moins (rc.30) ;
+- **sirène muette** : elle est interrogée, la caméra ne redémarre plus pour rien (rc.28) ;
+- **démarrage** : la vidéo attend jusqu'à 2 min que le Wi-Fi soit prêt (rc.29, dans `boot.sh` : installations neuves et mises à niveau par `mettre-a-niveau.sh`) ;
+- **construction avec Go 1.26.12** et bibliothèques à jour : 6 failles connues corrigées. La septième concerne la bibliothèque de HomeKit, sans correctif publié, et HomeKit est coupé en H.265.
+
+Rien ne change dans la vidéo : le H.265 et tous ses réglages sont ceux de la V17.
+
 **Nouveau dans la V17** (par rapport à la V16) :
 
 - **mise à jour automatique signée** : la caméra se met à jour d'elle-même depuis le dépôt `Vins069/qiara-openqiara`, uniquement avec une version signée (Ed25519) par son propriétaire. Active dès l'installation, une vérification toutes les 12 h. L'installation passe par QIARA Plus (essai, validation, retour arrière automatique), jamais alarme armée, et seulement si la vidéo coule ; la nouvelle version vérifie ensuite elle-même que la vidéo revient, sinon la précédente est remise. Pour la couper : `PUT /api/v1/update/signed` avec `{"enabled":false}` ;

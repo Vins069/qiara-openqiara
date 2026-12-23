@@ -156,6 +156,22 @@ Quand `alarm.mode = "alarmo"` :
 (heartbeat toutes les ~12 h). Une porte dont la pile est morte est donc
 signalée au plus tard le lendemain.
 
+Les entités d'un capteur (état, batterie, température, pile faible) suivent
+`reachable` comme disponibilité : un capteur muet passe `unavailable` dans
+Home Assistant. Elles ne suivent pas `openqiara/status` : une caméra qui perd
+le broker ferait sinon passer tous les capteurs `unavailable` d'un coup.
+Deux exceptions : « Liaison radio », qui dit justement `off`, et la sirène
+elle-même, car Home Assistant n'envoie aucun ordre à une entité indisponible
+et une sirène crue muette à tort ne sonnerait pas.
+
+Alarmo ignore un capteur `unavailable`, sauf si l'option « Trigger when
+unavailable » du capteur est cochée (décochée par défaut) : armé, il
+déclenche alors l'alarme, et désarmé, il bloque l'armement.
+
+La sirène a aussi une entité « Pile faible »
+(`homeassistant/binary_sensor/openqiara_<ID>_battery_low/config`), vraie à
+20 % ou moins : c'est le seul capteur qui envoie un vrai niveau.
+
 Pour chaque capteur, une entité batterie et une entité température :
 ```
 homeassistant/sensor/openqiara_<ID>_battery/config

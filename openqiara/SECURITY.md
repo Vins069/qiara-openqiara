@@ -38,9 +38,7 @@ listées ici pour référence :
 
 - Mot de passe admin stocké en clair dans `/data/openqiara.json`
 - HTTP Basic Auth sans comparaison constant-time → timing leak théorique
-- CORS `Access-Control-Allow-Origin: *` global, y compris sur les routes
-  mutantes (`POST/PUT/DELETE`)
-- Pas de protection CSRF, pas de rate limiting sur l'auth
+- Pas de rate limiting sur l'auth
 - Web UI : certains points d'injection HTML non échappés systématiquement
 - `/events` (push hl_event_collectd → openqiarad) accessible sans auth
 - Endpoints `/api/v1/commands/debug/pkt` et `/api/v1/commands/debug/siren/sequence` activables

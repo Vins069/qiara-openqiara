@@ -328,3 +328,14 @@ principale. `503` si aucune image n'arrive en 10 s (clapet fermé).
 Si `hlcamd` se fige pendant qu'on regarde, openqiarad le relance de lui-même
 (plus d'image depuis 10 s) : la lecture reprend après quelques secondes.
 
+## Appels depuis un navigateur
+
+Seule la page de la caméra peut piloter l'API depuis un navigateur : un ordre
+(`POST`, `PUT`, `DELETE`) venant d'un autre site répond `403`, et aucun
+en-tête CORS ne laisse un autre site lire les réponses. Les scripts et les
+applications n'envoient pas d'en-tête `Origin` : rien ne change pour eux.
+
+Sans mot de passe, la caméra ne répond en outre qu'à son adresse IP, à un nom
+sans point ou à un nom de réseau domestique (`.local`, `.lan`, `.home`,
+`.internal`, `.localdomain`, `.home.arpa`). Derrière un reverse proxy avec
+votre propre domaine, configurez un mot de passe.
