@@ -92,8 +92,8 @@ mort — pas des bugs à corriger en bidouillant `openqiarad`.
 
 - **Sécurité — état alpha.** Le mot de passe admin du Web UI est stocké
   en clair dans `/data/openqiara.json` et la comparaison HTTP Basic Auth
-  n'est pas constant-time. CORS est ouvert (`*`) et il n'y a pas de
-  protection CSRF ni de rate limiting. À considérer comme un LAN de
+  n'est pas constant-time. Les ordres venant d'un autre site sont refusés,
+  mais il n'y a pas de rate limiting. À considérer comme un LAN de
   confiance uniquement ; ne pas exposer la caméra sur Internet. Voir
   [`SECURITY.md`](SECURITY.md).
 
