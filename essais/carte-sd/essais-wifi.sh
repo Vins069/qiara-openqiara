@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# essais-wifi.sh : controle du nom du Wi-Fi, --diagnostic et --wifi-seul, sur une fausse carte SD (Linux, root, e2fsprogs).
+# essais-wifi.sh : controle du nom du Wi-Fi, --diagnostic, --wifi-seul et menage de /media/720p, sur une fausse carte SD (Linux, root, e2fsprogs).
 #   sudo bash essais-wifi.sh <dossier du paquet decompresse>
 # Les journaux de camera utilises ici sont construits d'apres un journal reel de demarrage reussi ; les cas d'echec sont
 # deduits de boot.sh, faute de journal reel d'une camera qui n'a pas trouve son Wi-Fi.
@@ -60,8 +60,10 @@ printf "$tete[+2x2s] ssv0 present\n--- final state ---\noperstate: down\n7: ssv0
 diag; bon "Wi-Fi introuvable : causes et nom voisin" 'dit "sans obtenir d'"'"'adresse" && dit "mais « Freebox Dupont » l"'
 printf "$tete[+2x2s] ssv0 present\n--- final state ---\n7: ssv0: <UP,LOWER_UP>\n    inet 169.254.3.4/16 scope link ssv0\n$fin" > j; poser j boot_wifi.log
 diag; bon "adresse automatique 169.254 : pas une vraie adresse" 'dit "sans obtenir d'"'"'adresse"'
+bon "Wi-Fi sans adresse : le message dit la duree observee par le journal (E2-14)" 'dit "deux premieres minutes"'
 printf "${tete}FAIL: ssv0 interface never appeared (driver ssv6x5x not loaded?)\n" > j; poser j boot_wifi.log
 diag; bon "puce Wi-Fi absente" 'dit "puce Wi-Fi"'
+bon "puce Wi-Fi absente : le message dit que le journal n'observe que la premiere minute (E2-14)" 'dit "premiere minute"'
 printf "$tete[+2x2s] ssv0 present\n" > j; poser j boot_wifi.log
 diag; bon "camera debranchee trop tot" 'dit "debranchee trop tot"'
 
@@ -80,6 +82,20 @@ bon "autres partitions intactes" 'cmp -s <(head -c $((65*1048576)) carte.img) <(
 mkdir faux; printf '#!/bin/sh\n[ "$1" = -w ] && { cat >/dev/null; exit 0; }\nexec %s "$@"\n' "$(command -v debugfs)" > faux/debugfs; chmod +x faux/debugfs
 cp preparee.img carte.img; S1=$(sha256sum < carte.img); PATH=$W/faux:$PATH lancer 'o\n' --wifi-seul --reseaux res.txt
 bon "ecriture en panne : carte remise dans son etat de depart" '[ $RC != 0 ] && dit "etat de depart" && [ "$S1" = "$(sha256sum < carte.img)" ]'
+
+echo "== menage des anciens enregistrements"
+p3() { dd if=carte.img of=p3.img bs=1M skip=85 count=400 2>/dev/null; }
+choix() { p3; rm -f lu; debugfs -R "dump /oqc/installation.conf lu" p3.img >/dev/null 2>&1; sed -n 's/^MENAGE_720P=//p' lu; }
+conf 'Freebox Dupont'
+cp vierge.img carte.img; lancer 'o\n' --reseaux res.txt; bon "carte peu occupee : aucune question" '[ $RC = 0 ] && ! dit "anciens enregistrements" && [ "$(choix)" = non ]'
+head -c 230000000 /dev/urandom > gros
+cp vierge.img pleine.img; dd if=vierge.img of=p3.img bs=1M skip=85 count=400 2>/dev/null; { echo "mkdir 720p"; echo "mkdir 720p/1"; echo "write gros 720p/1/video"; } | debugfs -w p3.img >/dev/null 2>&1; dd if=p3.img of=pleine.img bs=1M seek=85 conv=notrunc 2>/dev/null
+video() { p3; debugfs -R "stat /720p/1/video" p3.img 2>/dev/null | grep -q "Size: 230000000"; }
+cp pleine.img carte.img; lancer '' --essai --reseaux res.txt; bon "essai a blanc : signale, sans question" '[ $RC = 0 ] && dit "anciens enregistrements" && ! dit DEFINITIVEMENT'
+lancer '\no\n' --reseaux res.txt; bon "reponse vide : gardes" '[ $RC = 0 ] && dit DEFINITIVEMENT && [ "$(choix)" = non ] && video'
+cp pleine.img carte.img; lancer '' --oui --reseaux res.txt; bon "--oui : gardes" '[ $RC = 0 ] && [ "$(choix)" = non ] && video'
+cp pleine.img carte.img; lancer 'o\no\n' --reseaux res.txt; bon "accord : note pour la camera, rien efface par le PC" '[ $RC = 0 ] && [ "$(choix)" = oui ] && video'
+rm -f gros p3.img pleine.img
 
 cp tout sortie; bon "aucun mot de passe dans les messages ni les rapports" '! grep -q SECRET tout diagnostic-carte-*.txt'
 echo "=== $T essais, $E echec(s) ==="; [ $E = 0 ]

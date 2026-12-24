@@ -51,3 +51,20 @@ func probeVideo(ctx context.Context, hub *mediahub.Hub, codec nal.Codec, wait ti
 		}
 	}
 }
+
+// pictureCheck est le contrôle d'image du gardien de hlcamd après une relance
+// (camera.HlcamdKeeper.Check) : sans erreur quand il n'y a rien à voir, cache
+// fermé (les flux sont en pause, c'est voulu), même s'il se ferme pendant le
+// contrôle ; sinon, le verdict de probe.
+func pictureCheck(closed func() bool, probe func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if closed() {
+			return nil // en pause par conception : rien à voir
+		}
+		err := probe(ctx)
+		if err != nil && closed() {
+			return nil // fermé entre-temps
+		}
+		return err
+	}
+}

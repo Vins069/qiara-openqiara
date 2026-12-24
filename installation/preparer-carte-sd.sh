@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# preparer-carte-sd.sh : prepare hors ligne la carte microSD d'une camera Qiara pour OpenQIARA Claude V18 et QIARA Plus v10.
+# preparer-carte-sd.sh : prepare hors ligne la carte microSD d'une camera Qiara pour OpenQIARA Claude V19 et QIARA Plus v10.
 # Fonctionne sous Linux, sous macOS (e2fsprogs de Homebrew) et sous Windows dans WSL (voir Preparer-carte-SD.ps1).
 #
 #   sudo ./preparer-carte-sd.sh --disque sdb  [--configuration configuration.txt] [--oui]
@@ -16,11 +16,11 @@
 # Ce qui est ecrit (rien d'autre n'est touche) :
 #   p1 (systeme)  /etc/init.d/rcS.real : lancement de /data/boot.sh au demarrage, journal ext4 garde sur /data
 #                 (memes correctifs que l'outil d'origine du projet OpenQiara) ;
-#   p2 (/data)    reformatee, puis : OpenQIARA Claude V18 (version compacte), boot.sh, Wi-Fi, cle SSH, configuration,
+#   p2 (/data)    reformatee, puis : OpenQIARA Claude V19 (version compacte), boot.sh, Wi-Fi, cle SSH, configuration,
 #                 reglages par defaut, post_boot.sh ; l'appairage radio d'origine (fbxhome.xml*) et les fichiers du
 #                 constructeur (iv_license, passphrase, video.key, ssl/, hlcamd-parameters.json, firmwares/) sont recopies ;
 #   p3 (/media)   dossier /media/oqc : de quoi terminer l'installation au premier demarrage (installer.sh, QIARA Plus,
-#                 version complete d'OpenQIARA Claude V18). Le reste de /media n'est pas touche.
+#                 version complete d'OpenQIARA Claude V19). Le reste de /media n'est pas touche.
 # Avant toute ecriture, une sauvegarde est faite dans ./sauvegarde-carte-<date>/ : image complete de /data et rcS.real.
 set -euo pipefail
 ICI="$(cd "$(dirname "$0")" && pwd)"
@@ -61,9 +61,9 @@ existe() { "$DEBUGFS" -R "stat $2" "$1" 2>/dev/null | grep -q '^Inode:'; }   # d
 [ -n "$DEBUGFS" ] && [ -n "$MKE2FS" ] && [ -n "$E2FSCK" ] && [ -n "$DUMPE2FS" ] || err "outils ext4 introuvables (debugfs, mke2fs, e2fsck). Linux/WSL : sudo apt install e2fsprogs ; macOS : brew install e2fsprogs"
 
 case "$MODE" in
-  diagnostic) msg "=== OpenQIARA Claude V18 : diagnostic de la carte SD (lecture seule) ===";;
-  wifi) msg "=== OpenQIARA Claude V18 : correction du Wi-Fi de la carte SD ==="; cfg_charger "$CONF"; cfg_verifier_wifi;;
-  *) msg "=== OpenQIARA Claude V18 : preparation de la carte SD ==="; cfg_charger "$CONF"; cfg_verifier carte;;
+  diagnostic) msg "=== OpenQIARA Claude V19 : diagnostic de la carte SD (lecture seule) ===";;
+  wifi) msg "=== OpenQIARA Claude V19 : correction du Wi-Fi de la carte SD ==="; cfg_charger "$CONF"; cfg_verifier_wifi;;
+  *) msg "=== OpenQIARA Claude V19 : preparation de la carte SD ==="; cfg_charger "$CONF"; cfg_verifier carte;;
 esac
 if [ "$MODE" = carte ]; then
 ok "configuration lue : Wi-Fi « $WIFI_SSID », MQTT $MQTT_SERVEUR:$MQTT_PORT, $CODEC a $DEBIT bit/s, image cle reglage $IMAGE_CLE (1 = chaque seconde), QIARA Plus $QIARA_PLUS"
@@ -136,20 +136,29 @@ fi
 # ---------------------------------------------------------------- nom du Wi-Fi compare aux reseaux captes
 wifi_controler "$WIFI_SSID"; wifi_proposer
 
+# ---------------------------------------------------------------- anciens enregistrements de l'application Qiara
+# plus de la moitie de /media occupee, et des dossiers dans /720p : ce sont eux
+LIBRES3=$("$DUMPE2FS" -h "$P3" 2>/dev/null | awk -F: '/^Free blocks/{gsub(/ /,"",$2);print $2}')
+BLOCS3=$("$DUMPE2FS" -h "$P3" 2>/dev/null | awk -F: '/^Block count/{gsub(/ /,"",$2);print $2}')
+OCCUPE3=0; [ "${BLOCS3:-0}" -gt 0 ] && OCCUPE3=$(( (BLOCS3 - ${LIBRES3:-0}) * 100 / BLOCS3 ))
+N720=$("$DEBUGFS" -R "ls -p /720p" "$P3" 2>/dev/null | awk -F/ '$6!="" && $6!="." && $6!=".." {n++} END {print n+0}')
+MENAGE_720P=non
+if [ "$OCCUPE3" -ge 50 ] && [ "$N720" -gt 0 ]; then menage_demander "$N720 dossier(s), carte occupee a $OCCUPE3 %"; fi
+
 # ---------------------------------------------------------------- fichiers prepares
 F=$TMP/data; mkdir -p "$F"
 printf '%s' "$WIFI_SSID" > "$F/wifi_ssid"; printf '%s' "$WIFI_PASS" > "$F/wifi_pass"
 : > "$F/bridge"
 cp "$PAQUET/boot.sh" "$F/boot.sh"
-cp "$PAQUET/openqiarad-claude-v18-compact" "$F/openqiarad"
+cp "$PAQUET/openqiarad-claude-v19-compact" "$F/openqiarad"
 cp "$CLE" "$F/ssh_authorized_keys"
 fichier_openqiara "$F/openqiara.json"
 fichier_defauts "$F/openqiara-defauts.json"
 { printf '%s\n' "# /data/post_boot.sh : reglages locaux, execute par boot.sh a la fin du demarrage (sortie dans /data/post_boot.log)."; bloc_post_boot; } > "$F/post_boot.sh"
 bash -n "$F/post_boot.sh" || err "post_boot.sh fabrique invalide"
 M=$TMP/media; mkdir -p "$M"
-for f in openqiarad-claude-v18 openqiarad-claude-v18-compact qp-setup.sh installer.sh services-cloud.sh reglage.sh; do cp "$PAQUET/$f" "$M/$f"; done
-for f in openqiarad-claude-v18 openqiarad-claude-v18-compact; do printf '%s  %s\n' "$(sha256_de "$M/$f")" "$f" > "$M/$f.sha256"; done
+for f in openqiarad-claude-v19 openqiarad-claude-v19-compact qp-setup.sh installer.sh services-cloud.sh reglage.sh; do cp "$PAQUET/$f" "$M/$f"; done
+for f in openqiarad-claude-v19 openqiarad-claude-v19-compact; do printf '%s  %s\n' "$(sha256_de "$M/$f")" "$f" > "$M/$f.sha256"; done
 cp "$F/openqiara-defauts.json" "$M/openqiara-defauts.json"
 fichier_installation "$M/installation.conf"
 : > "$M/A-INSTALLER"
@@ -255,7 +264,7 @@ for f in "$M"/*; do n=$(basename "$f"); CMDS+="rm $n"$'\n'; done
 for f in "$M"/*; do
   n=$(basename "$f")
   CMDS+="write $f $n"$'\n'"set_inode_field $n uid 0"$'\n'"set_inode_field $n gid 0"$'\n'
-  case "$n" in openqiarad-claude-v18|openqiarad-claude-v18-compact|*.sh) CMDS+="set_inode_field $n mode 0100755"$'\n';; *) CMDS+="set_inode_field $n mode 0100644"$'\n';; esac
+  case "$n" in openqiarad-claude-v19|openqiarad-claude-v19-compact|*.sh) CMDS+="set_inode_field $n mode 0100755"$'\n';; *) CMDS+="set_inode_field $n mode 0100644"$'\n';; esac
 done
 printf '%s' "$CMDS" | "$DEBUGFS" -w "$P3" >/dev/null 2>&1
 ok "/media/oqc rempli ($(ls "$M" | wc -l | tr -d ' ') fichiers)"

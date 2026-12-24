@@ -48,7 +48,11 @@ $ curl -s http://camera/api/v1/typo
 HTTP Basic, utilisateur fixe `admin`, mot de passe défini via
 `PUT /api/v1/config/admin` et supprimé via `DELETE /api/v1/config/admin`.
 **Tant qu'aucun mot de passe n'est configuré, l'API est ouverte** — y compris
-les commandes qui pilotent le matériel.
+les commandes qui pilotent le matériel. Depuis OpenQIARA Claude V19, elle
+ne l'est alors qu'aux adresses de la maison (adresses privées, lien local,
+100.64.0.0/10, réseau de la caméra) : toute autre adresse reçoit `403`, pour
+la page, l'API, le flux d'événements et `/stream/`. Le flux RTSP suit la même
+règle. Avec un mot de passe, rien ne change.
 
 ```console
 $ curl -u admin:motdepasse http://camera/api/v1/status
@@ -199,8 +203,8 @@ Notes :
 |---|---|---|
 | `GET` | `/api/v1/update` | `{current, latest, update_needed, checked_at}` |
 | `GET` | `/api/v1/update/status` | `{step, version?, progress?, bytes?, total_bytes?, error?}` |
-| `GET` | `/api/v1/update/signed` | `{enabled, repo, channel, interval_hours, available, status}` |
-| `PUT` | `/api/v1/update/signed` | corps : `enabled?`, `repo?`, `channel?`, `interval_hours?` (idem en réponse) |
+| `GET` | `/api/v1/update/signed` | `{enabled, repo, channel, interval_hours, available, status, boot_script, boot_script_state?}` |
+| `PUT` | `/api/v1/update/signed` | corps : `enabled?`, `repo?`, `channel?`, `interval_hours?`, `boot_script?` (idem en réponse) |
 
 `503` si l'OTA n'est pas configuré (build local sans `-ldflags`), `502` si
 GitHub est injoignable.
@@ -243,6 +247,18 @@ Réglages de la distribution : activée, dépôt `Vins069/qiara-openqiara`
 gravée. `PUT` répond `409` à une demande d'activation tant qu'aucune clé
 n'est gravée ou que QIARA Plus manque, `400` pour un champ invalide ; couper
 (`{"enabled":false}`) est toujours possible. Voir `docs/mise-a-jour-signee.md`.
+
+**Script de démarrage (V19).** La mise à jour signée ne remplace que le
+binaire. `boot_script` règle le remplacement de `/data/boot.sh` par celui de
+la version en service, une fois celle-ci validée par QIARA Plus. Coupé
+d'origine (`config.DefaultBootScriptUpdate`) : rien n'est alors écrit sur
+`/data` pour `boot.sh`, et `boot_script_state` vaut `disponible` quand un
+script plus récent existe. `PUT {"boot_script":true}` l'active ; la tâche de
+fond le relit toutes les 30 minutes (premier regard 15 minutes après le
+lancement). Activé : un script publié par la distribution est remplacé
+(écrit à côté, relu, contrôlé par `bash -n`, renommé ; l'ancien gardé dans
+`/data/boot.sh.avant-v19`) ; un script modifié ou remis à la main n'est
+jamais touché. Il sert au démarrage suivant de la caméra.
 
 ---
 

@@ -78,6 +78,38 @@ func (h *sseHub) Subscribe() chan sseEvent {
 	return ch
 }
 
+// maxSSEClients : plafond d'abonnés au flux d'événements. Chaque page ouverte
+// en tient un ; 32 laissent de la marge à plusieurs tablettes et téléphones,
+// et bornent la mémoire qu'un appareil défaillant ou malveillant peut prendre
+// à la caméra (128 Mo, sans fichier d'échange).
+const maxSSEClients = 32
+
+// TrySubscribe inscrit un abonné comme Subscribe, sauf s'il y en a déjà max :
+// il rend alors faux, et rien n'est inscrit.
+func (h *sseHub) TrySubscribe(max int) (chan sseEvent, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.clients) >= max {
+		return nil, false
+	}
+	ch := make(chan sseEvent, 16)
+	h.clients[ch] = struct{}{}
+	for _, ev := range h.lastByType {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+	return ch, true
+}
+
+// count rend le nombre d'abonnés.
+func (h *sseHub) count() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.clients)
+}
+
 // Unsubscribe removes a client and closes its channel.
 func (h *sseHub) Unsubscribe(ch chan sseEvent) {
 	h.mu.Lock()
@@ -100,7 +132,14 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no") // disable nginx buffering if behind one
 	w.WriteHeader(http.StatusOK)
 
-	ch := s.hub.Subscribe()
+	ch, ok := s.hub.TrySubscribe(maxSSEClients)
+	if !ok {
+		// Trop d'abonnés : celui-ci n'est pas inscrit. La consigne « retry »
+		// fait réessayer le navigateur dans 30 s, quand une place sera libre.
+		_, _ = fmt.Fprint(w, "retry: 30000\n: trop de clients, nouvel essai dans 30 s\n\n")
+		flusher.Flush()
+		return
+	}
 	defer s.hub.Unsubscribe(ch)
 
 	// Send an initial comment line to flush headers immediately.

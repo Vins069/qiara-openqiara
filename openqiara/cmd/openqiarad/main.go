@@ -18,11 +18,13 @@ import (
 	"time"
 
 	"github.com/caligone/openqiara/internal/alarm"
+	"github.com/caligone/openqiara/internal/bootsh"
 	"github.com/caligone/openqiara/internal/camera"
 	"github.com/caligone/openqiara/internal/charmux"
 	"github.com/caligone/openqiara/internal/config"
 	"github.com/caligone/openqiara/internal/hlevents"
 	"github.com/caligone/openqiara/internal/hlsserver"
+	"github.com/caligone/openqiara/internal/homenet"
 	"github.com/caligone/openqiara/internal/mdns"
 	"github.com/caligone/openqiara/internal/mediahub"
 	"github.com/caligone/openqiara/internal/mqtt"
@@ -346,6 +348,31 @@ func main() {
 		case <-ctx.Done():
 		}
 	}()
+	// hlcamd gone is started again here (OpenQIARA Claude), before Qiara
+	// Plus's guard restarts the whole camera.
+	keeper := camera.NewHlcamdKeeper(codecCfg.Option(),
+		func() (string, []string) { return hlcamdOptions(store.Get().Video, hlcamdOptionsPath) },
+		func(ctx context.Context) {
+			hlcamdResumer.Shutter(ctx, !store.Get().ShutterClosed)
+			videoSvc.Kick()
+		}, logger)
+	// Pas de relance de repli sur une caméra dont le boot.sh est personnel (bootscript.go).
+	keeper.FallbackOK = hlcamdFallbackOK
+	keeper.Check = pictureCheck(func() bool { return store.Get().ShutterClosed },
+		func(ctx context.Context) error {
+			return probeVideo(ctx, mediaHub, codecState.Configured(), 2*time.Minute)
+		})
+	go keeper.Run(ctx)
+
+	// boot.sh follows the version of the daemon once it is validated: the
+	// signed update replaces the binary only (internal/bootsh).
+	// V19 : ce remplacement est un réglage, coupé par défaut (bootscript.go).
+	var bootUpd *bootsh.Updater
+	if strings.Contains(version, "-claude") {
+		bootUpd = bootScriptUpdater(store, logger)
+		go bootUpd.Run(ctx, 15*time.Minute, 30*time.Minute)
+	}
+
 	// HomeKit publisher
 	var hkPub *publisher.HomeKitPublisher
 	if cfg.HomeKit.Enabled {
@@ -405,6 +432,9 @@ func main() {
 			Audio:          true,
 			ParamsFile:     filepath.Join(filepath.Dir(*configPath), "openqiara_rtsp_h264_params"),
 			ParamsFileH265: filepath.Join(filepath.Dir(*configPath), "openqiara_rtsp_h265_params"),
+			// Sans mot de passe sur la page, le flux ne se donne qu'aux adresses
+			// de la maison (même filtre que la page, posé à l'acceptation).
+			Accept: rtspAccept(func() bool { return store.Get().Admin.AuthEnabled() }, &homenet.Guard{}),
 		}, mediaHub, logger)
 		rtspSrv.SetCodecState(codecState)
 		if err := rtspSrv.Start(ctx); err != nil {
@@ -527,7 +557,8 @@ func main() {
 	// La mise à jour signée est créée plus bas (elle a besoin de l'état de l'alarme) ; le diagnostic la lit ici.
 	var signedUpd atomic.Pointer[sigupdate.Updater]
 	if mqttPub != nil {
-		go serveDiagnostics(ctx, mqttPub, cam, BuildInfo(), codecState, mediaHub, &signedUpd, diagKick, logger)
+		go serveDiagnostics(ctx, mqttPub, cam, BuildInfo(), codecState, mediaHub, &signedUpd,
+			func() bool { return store.Get().Admin.AuthEnabled() }, bootScriptState(bootUpd), diagKick, logger)
 	}
 	// The camera's HomeKit motion sensor (HomeKit Secure Video's trigger)
 	// is on while anyone, person or pet, is in sight.
@@ -662,6 +693,9 @@ func main() {
 	signedUpd.Store(su)
 	if webSrv != nil {
 		webSrv.SetSignedUpdate(su)
+		if bootUpd != nil {
+			webSrv.SetBootScriptState(bootUpd.State)
+		}
 	}
 	go su.Run(ctx)
 

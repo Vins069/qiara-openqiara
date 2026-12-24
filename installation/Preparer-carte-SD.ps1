@@ -1,4 +1,4 @@
-﻿# Preparer-carte-SD.ps1 : prepare depuis Windows la carte microSD d'une camera Qiara pour OpenQIARA Claude V18.
+﻿# Preparer-carte-SD.ps1 : prepare depuis Windows la carte microSD d'une camera Qiara pour OpenQIARA Claude V19.
 # La carte Qiara n'a que des partitions Linux (ext4), que Windows ne sait pas ecrire : le lecteur de carte est confie
 # a WSL par usbipd-win (wsl --mount n'accepte pas les lecteurs de carte ni les cles USB), puis WSL execute
 # preparer-carte-sd.sh, le meme outil que sous Linux et macOS.
@@ -82,6 +82,14 @@ function Reseaux-Wifi {
 # appel de wsl.exe dont on lit la sortie (fonction simple : les options passent telles quelles dans $args ;
 # « -e » plutot que « -- », que PowerShell retire des arguments d'une fonction)
 function Wsl-Texte { ((& wsl.exe @args) -replace "`0", '') }
+# chemin Windows traduit pour WSL ; rend '' si wslpath ne rend rien (dossier sur un partage reseau ou un lecteur que WSL
+# ne voit pas). L'appelant s'arrete alors avec Chemin-Refuse : avant, PowerShell affichait une erreur brute.
+function Chemin-Wsl($chemin) {
+  $r = Wsl-Texte -e wslpath -a ($chemin -replace '\\', '/') | Select-Object -First 1
+  $r = "$r".Trim()
+  if ($r.StartsWith('/')) { $r } else { '' }
+}
+function Chemin-Refuse($chemin) { "WSL ne sait pas lire ce chemin : $chemin. S'il est sur un partage reseau ou un lecteur amovible, copier le dossier du paquet et la cle SSH sur le disque C:, puis relancer" }
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) { Arret "lancer PowerShell en tant qu'administrateur (usbipd bind l'exige)" }
@@ -92,6 +100,11 @@ $distros = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss
 if ($distros.Count -eq 0) { Arret "WSL ou sa distribution absent : « wsl --install -d Ubuntu », redemarrer, ouvrir Ubuntu une fois pour creer le compte, puis relancer" }
 if (-not (Get-Command usbipd -ErrorAction SilentlyContinue)) { Arret "usbipd-win absent : « winget install --exact dorssel.usbipd-win », rouvrir PowerShell en administrateur, puis relancer" }
 if (-not $Diagnostic -and -not (Test-Path -LiteralPath $Configuration)) { Arret "configuration introuvable : $Configuration" }
+
+# la distribution WSL par defaut doit savoir lancer bash : celle de Docker Desktop ne le sait pas, et l'erreur qui
+# suivait ne le disait pas
+& wsl.exe -e bash -c true | Out-Null
+if ($LASTEXITCODE -ne 0) { Arret "WSL ne repond pas, ou sa distribution par defaut n'a pas bash (cas de celle de Docker Desktop). Voir la liste : « wsl -l -v » ; mettre Ubuntu par defaut : « wsl --set-default Ubuntu » (pour l'installer : « wsl --install -d Ubuntu »), puis relancer" }
 
 # --- noyau WSL : le pilote de stockage USB (usb-storage) est livre en module a partir du noyau 6.6
 $noyau = ((Wsl-Texte -u root -e uname -r) | Select-Object -First 1).Trim()
@@ -115,7 +128,8 @@ if ($etatUsb -eq 'Attached') { Arret "le peripherique $BusId est deja confie a W
 $dejaPartage = ($etatUsb -like 'Shared*')
 
 # --- configuration : chemin de la cle publique traduit pour WSL (~ = le dossier de l'utilisateur Windows)
-$ici = ((Wsl-Texte -e wslpath -a ($PSScriptRoot -replace '\\', '/')) | Select-Object -First 1).Trim()
+$ici = Chemin-Wsl $PSScriptRoot
+if (-not $ici) { Arret (Chemin-Refuse $PSScriptRoot) }
 $tmp = Join-Path $env:TEMP ("oqc-configuration-{0}.txt" -f $PID)
 $tmpReseaux = Join-Path $env:TEMP ("oqc-reseaux-{0}.txt" -f $PID)
 $confWsl = ''; $reseauxWsl = ''
@@ -128,16 +142,19 @@ if (-not $Diagnostic) {
     if (-not $cle) { Arret "CLE_SSH_PUBLIQUE vide dans $Configuration" }
     if ($cle.StartsWith('~')) { $cle = Join-Path $env:USERPROFILE $cle.Substring(1).TrimStart('/', '\') }
     if (-not (Test-Path -LiteralPath $cle)) { Arret "cle publique introuvable : $cle (creer une cle : ssh-keygen -t ed25519)" }
-    $cleWsl = ((Wsl-Texte -e wslpath -a ($cle -replace '\\', '/')) | Select-Object -First 1).Trim()
+    $cleWsl = Chemin-Wsl $cle
+    if (-not $cleWsl) { Arret (Chemin-Refuse $cle) }
   }
   $lignes | ForEach-Object { if ($_ -match '^\s*CLE_SSH_PUBLIQUE\s*=') { "CLE_SSH_PUBLIQUE=$cleWsl" } else { $_ } } | Set-Content -LiteralPath $tmp -Encoding UTF8
-  $confWsl = ((Wsl-Texte -e wslpath -a ($tmp -replace '\\', '/')) | Select-Object -First 1).Trim()
+  $confWsl = Chemin-Wsl $tmp
+  if (-not $confWsl) { Remove-Item $tmp -ErrorAction SilentlyContinue; Arret (Chemin-Refuse $tmp) }
 }
 # --- reseaux captes par le PC, compares au nom saisi par preparer-carte-sd.sh
 $reseaux = @(Reseaux-Wifi)
 if ($reseaux.Count -gt 0) {
   [IO.File]::WriteAllLines($tmpReseaux, [string[]]$reseaux, (New-Object Text.UTF8Encoding($false)))
-  $reseauxWsl = ((Wsl-Texte -e wslpath -a ($tmpReseaux -replace '\\', '/')) | Select-Object -First 1).Trim()
+  $reseauxWsl = Chemin-Wsl $tmpReseaux
+  if (-not $reseauxWsl) { Remove-Item $tmp, $tmpReseaux -ErrorAction SilentlyContinue; Arret (Chemin-Refuse $tmpReseaux) }
 }
 
 # --- outils de la distribution (e2fsprogs), avant de confier le lecteur

@@ -17,7 +17,9 @@
 # Les états sont ceux publiés par la caméra : « Installation en essai », « Installée », « Retour arrière »,
 # « Signature refusée », « Version refusée », « Erreur ». Le dernier résultat est gardé par la caméra : sans
 # « not_from », chaque retour de l'entité (redémarrage de la caméra ou de Home Assistant, reconnexion MQTT)
-# renverrait la même alerte.
+# renverrait la même alerte. De même après « Désactivée » (V19) : quand la mise à jour signée est coupée puis
+# réactivée, l'entité reprend son dernier résultat jusqu'à la vérification suivante ; ce n'est pas un événement
+# nouveau, et les trois premières alertes ne partent pas.
 
 automation:
   - id: openqiara_maj_signee_installation
@@ -27,7 +29,7 @@ automation:
     triggers:
       - trigger: state
         entity_id: sensor.openqiara_camera_mise_a_jour_signee
-        not_from: ["unavailable", "unknown"]   # pas au retour de l'entité (redémarrage, MQTT, Home Assistant)
+        not_from: ["unavailable", "unknown", "Désactivée"]   # pas au retour de l'entité, ni à la réactivation
         to: "Installation en essai"
     actions:
       - action: persistent_notification.create
@@ -44,7 +46,7 @@ automation:
     triggers:
       - trigger: state
         entity_id: sensor.openqiara_camera_mise_a_jour_signee
-        not_from: ["unavailable", "unknown"]   # pas au retour de l'entité (redémarrage, MQTT, Home Assistant)
+        not_from: ["unavailable", "unknown", "Désactivée"]   # pas au retour de l'entité, ni à la réactivation
         to: "Installée"
     actions:
       - action: persistent_notification.create
@@ -62,7 +64,7 @@ automation:
     triggers:
       - trigger: state
         entity_id: sensor.openqiara_camera_mise_a_jour_signee
-        not_from: ["unavailable", "unknown"]   # pas au retour de l'entité (redémarrage, MQTT, Home Assistant)
+        not_from: ["unavailable", "unknown", "Désactivée"]   # pas au retour de l'entité, ni à la réactivation
         to: "Retour arrière"
     actions:
       - action: persistent_notification.create

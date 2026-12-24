@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/caligone/openqiara/internal/sigupdate"
 )
 
 const signedHAPackage = "../../../home-assistant/packages/openqiara_claude_v17_mise_a_jour_signee.yaml"
@@ -32,8 +34,20 @@ func TestSignedUpdateHAPackage(t *testing.T) {
 		if !strings.Contains(blk, "entity_id: sensor.openqiara_camera_mise_a_jour_signee") {
 			t.Errorf("déclencheur %d : autre entité", i+1)
 		}
-		if !regexp.MustCompile(`not_from: \["unavailable", "unknown"\]`).MatchString(blk) {
+		if !regexp.MustCompile(`not_from: \["unavailable", "unknown"(, "[^"]+")*\]`).MatchString(blk) {
 			t.Errorf("déclencheur %d : se déclenche au retour de l'entité (not_from manquant)", i+1)
+		}
+		// CF-05 (contrôle final de la V19) : coupée, l'entité vaut « Désactivée » ; réactivée, elle
+		// reprend son dernier résultat jusqu'à la vérification suivante. Ce passage n'est pas une
+		// installation, un essai ou un retour arrière : les trois premières alertes ne partent pas.
+		if desactivee := signedUpdateLabels[sigupdate.ResDisabled]; i < 3 {
+			if desactivee == "" {
+				t.Fatal("libellé de la mise à jour coupée introuvable")
+			}
+			nf := regexp.MustCompile(`not_from: \[([^\]]*)\]`).FindStringSubmatch(blk)
+			if nf == nil || !strings.Contains(nf[1], `"`+desactivee+`"`) {
+				t.Errorf("déclencheur %d : part quand la mise à jour signée est réactivée (not_from sans %q)", i+1, desactivee)
+			}
 		}
 		to := strings.SplitN(blk, "to:", 2)
 		if len(to) != 2 {

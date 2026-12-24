@@ -4,7 +4,7 @@ Il essaie les deux scripts Windows du paquet, `Preparer-carte-SD.ps1` et `Mettre
 
 ## Moitié Windows : `Simulateur-Windows.ps1`
 
-Le paquet `OpenQIARA-Claude-V17.zip` (ou V15) est décompressé comme le ferait l'utilisateur. Les deux vrais scripts tournent ensuite sous Windows PowerShell 5.1, chacun dans un processus neuf, sur 32 scénarios :
+Le paquet `OpenQIARA-Claude-V19.zip` est décompressé comme le ferait l'utilisateur. Les deux vrais scripts tournent ensuite sous Windows PowerShell 5.1, chacun dans un processus neuf, sur 37 scénarios :
 
 - le cas normal et le choix interactif du lecteur ;
 - un lecteur déjà partagé, déjà attaché, un partage ou un attachement refusé ;
@@ -12,7 +12,8 @@ Le paquet `OpenQIARA-Claude-V17.zip` (ou V15) est décompressé comme le ferait 
 - une configuration ou une clé absente, une installation de e2fsprogs impossible, l'outil en échec ;
 - un nom d'utilisateur avec accent, apostrophe et espace, un paquet rangé dans `Téléchargements\Dossier d'été (copie)` ;
 - le diagnostic et la correction du Wi-Fi (`-Diagnostic`, `-CorrigerWifi`), sans configuration ou sans clé SSH ;
-- l'équivalent pour la mise à niveau par SSH.
+- une distribution WSL par défaut sans bash (celle de Docker Desktop), un dossier que WSL ne sait pas lire (partage réseau) ;
+- l'équivalent pour la mise à niveau par SSH, et son option `-AlarmeArmee`.
 
 Sur un compte sans droits d'administrateur, ajouter `-SansAdministrateur` : le contrôle correspondant est retiré des copies d'essai seulement.
 
@@ -42,6 +43,10 @@ Pour chaque scénario, le simulateur vérifie :
 
 Lancement : `powershell -ExecutionPolicy Bypass -File Simulateur-Windows.ps1 [-Paquet <zip>]`. Le rapport est écrit dans `travail-<date>\rapport.txt`. Chaque scénario a son dossier : `appels-lisibles.txt`, `sortie.txt`, et dans `captures\` la commande et la configuration transmises à WSL.
 
+## Sans Windows : `controle-statique.sh`
+
+`bash controle-statique.sh` relit les deux scripts sous Linux, sans les exécuter : encodage (UTF-8 avec BOM, CRLF), aucune écriture propre à PowerShell 7, accolades et parenthèses équilibrées, et les deux gardes ajoutées en V19 (chemin que WSL ne traduit pas, distribution sans bash). Si `pwsh` est installé, il les fait aussi lire par l'analyseur de PowerShell. Ce contrôle ne remplace pas le simulateur.
+
 ## Moitié Linux : `rejouer-dans-wsl.sh`
 
 Il rejoue sous Linux, en root, **exactement** la commande et le fichier de configuration qu'un scénario a transmis à WSL :
@@ -67,6 +72,10 @@ Défauts trouvés et corrigés :
 2. **`wsl.exe wslpath` sans `-e`.** La commande passait par le shell de la distribution, et un dossier avec apostrophe la cassait.
 3. **Copie de la clé SSH par une ligne `sh -c '…'`** (mise à niveau). Elle échouait avec un nom d'utilisateur contenant une apostrophe, et laissait le dossier temporaire en cas d'échec.
 4. **Sauvegarde de `rcS.real`** (relevé par le rejeu Linux). debugfs coupe sa commande aux espaces : la préparation échouait quand le paquet était rangé dans un dossier dont le chemin contient des espaces.
+
+## État pour la V19 (24/12/2026)
+
+Le simulateur n'a pas été rejoué sur le paquet V19 : il lui faut un PC Windows. Les deux scripts ont changé en V19 (messages pour un chemin que WSL ne traduit pas et pour une distribution sans bash, option `-AlarmeArmee`) ; cinq scénarios ont été ajoutés pour eux (P25, P26, M09, M10, M11) et le faux `wsl.exe` a été complété (`SIM_BASH`, `SIM_WSLPATH`). Ces ajouts n'ont été contrôlés que par relecture et par `controle-statique.sh` (29 contrôles réussis). À rejouer sur Windows avant de s'y fier.
 
 ## Ce que le simulateur ne couvre pas
 

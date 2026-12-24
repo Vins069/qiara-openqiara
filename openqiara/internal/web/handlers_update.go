@@ -6,11 +6,13 @@ import (
 	"strings"
 
 	"github.com/caligone/openqiara/internal/config"
+	"github.com/caligone/openqiara/internal/ota"
 	"github.com/caligone/openqiara/internal/qplus"
 )
 
 // handleUpdateCheck interroge l'API GitHub (cache 1h) et retourne les
-// infos de la dernière release. ?force=1 contourne le cache.
+// infos de la dernière release. ?force=1 contourne le cache. Sur OpenQIARA
+// Claude, il répond sans interroger personne (voir plus bas).
 //
 // Réponse :
 //
@@ -27,19 +29,22 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "OTA non configuré (build local sans version)")
 		return
 	}
+	// OpenQIARA Claude (ou QIARA Plus installé) : aucune version de l'amont ne
+	// s'installe ici (handleUpdateInstall refuse, l'installation automatique
+	// est inerte). GitHub n'est donc pas interrogé : la page appelle cette
+	// route à chaque ouverture, et un GET n'est pas arrêté par la protection
+	// contre les autres sites (?force=1 sautait même le cache d'une heure).
+	// La réponse garde sa forme : la page n'affiche rien quand update_needed
+	// est faux. La mise à jour signée a sa propre route (/update/signed).
+	if s.localBuild() {
+		writeJSON(w, http.StatusOK, ota.CheckResult{Current: s.version})
+		return
+	}
 	force := r.URL.Query().Get("force") == "1"
 	res, err := s.otaClient.CheckLatest(r.Context(), force)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "échec contact GitHub: "+err.Error())
 		return
-	}
-	if res.UpdateNeeded && s.localBuild() {
-		// une version locale ne s'installe pas depuis GitHub
-		// (handleUpdateInstall refuse) ; la page n'a donc pas à proposer
-		// « Installer ». Copie : CheckLatest garde res en cache.
-		shown := *res
-		shown.UpdateNeeded = false
-		res = &shown
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -63,7 +68,7 @@ func (s *Server) handleUpdateInstall(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "Mise à jour par l'interface bloquée : cette caméra fait tourner "+
 			"OpenQIARA Claude, une distribution d'OpenQiara qui n'est pas publiée par le projet (H.265, réglages d'image, "+
 			"santé de la caméra, QIARA Plus). Installer une version publiée remplacerait le binaire et le lanceur de "+
-			"QIARA Plus. Pour mettre à jour, utiliser l'outil de mise à niveau de la distribution (mettre-a-niveau).")
+			"QIARA Plus. Les mises à jour signées de la distribution s'installent d'elles-mêmes (page Configuration) ; à la main : mettre-a-niveau.")
 		return
 	}
 
@@ -127,9 +132,9 @@ func (s *Server) handlePutUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	// (« -claude ») ou Qiara Plus installé : l'installation automatique
 	// remplacerait le binaire par la release publiée, sans les ajouts locaux.
 	if *body.Auto && s.localBuild() {
-		writeErr(w, http.StatusConflict, "Installation automatique bloquée : cette caméra fait tourner OpenQIARA Claude, "+
-			"une distribution d'OpenQiara qui n'est pas publiée par le projet. Une version publiée remplacerait le binaire "+
-			"et le lanceur de QIARA Plus : les mises à jour passent par l'outil de la distribution (mettre-a-niveau).")
+		writeErr(w, http.StatusConflict, "Ce réglage ne concerne pas OpenQIARA Claude. "+
+			"Ses mises à jour signées se règlent à part (page Configuration, ou /api/v1/update/signed) : "+
+			"elles sont actives par défaut quand QIARA Plus est installé, et indisponibles sans lui.")
 		return
 	}
 	if err := s.store.Update(func(cfg *config.Config) {

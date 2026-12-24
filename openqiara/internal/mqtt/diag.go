@@ -90,6 +90,12 @@ var diagFields = []diagField{
 	{Key: "video_codec", Name: "Codec vidéo", Domain: "sensor", DeviceClass: "enum", Options: videoCodecOptions, Category: "diagnostic", Icon: "mdi:video"},
 	{Key: "video_codec_configured", Name: "Codec vidéo configuré", Domain: "sensor", DeviceClass: "enum", Options: videoCodecOptions, Category: "diagnostic", Icon: "mdi:video-outline"},
 	{Key: "video_codec_mismatch", Name: "Codec vidéo différent du réglage", Domain: "binary_sensor", DeviceClass: "problem", Category: "diagnostic"},
+	// OpenQIARA Claude V19 : aucun mot de passe n'est réglé sur la page de la caméra (elle ne répond
+	// alors qu'aux adresses de la maison). Publié par le démon, pour l'alerte de Home Assistant.
+	{Key: "web_no_password", Name: "Page sans mot de passe", Domain: "binary_sensor", DeviceClass: "problem", Category: "diagnostic"},
+	// OpenQIARA Claude V19 : où en est /data/boot.sh (à jour, personnel, plus récent disponible alors
+	// que le réglage est coupé, remplacé). Une information, pas un problème. Publié par le démon.
+	{Key: "boot_script", Name: "Script de démarrage", Domain: "sensor", Category: "diagnostic", Icon: "mdi:script-text-outline"},
 }
 
 // videoCodecOptions are the values of the codec entities (internal/nal's names).

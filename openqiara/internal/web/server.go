@@ -21,9 +21,11 @@ import (
 
 	"github.com/caligone/openqiara/internal/camera"
 	"github.com/caligone/openqiara/internal/config"
+	"github.com/caligone/openqiara/internal/homenet"
 	"github.com/caligone/openqiara/internal/mqtt"
 	"github.com/caligone/openqiara/internal/ota"
 	"github.com/caligone/openqiara/internal/sigupdate"
+	"golang.org/x/net/netutil"
 )
 
 // MQTTCallbacks allows the web server to trigger publisher updates on sensor changes.
@@ -111,6 +113,16 @@ type Server struct {
 	// signed : attachée après le démarrage du serveur (main crée la mise à jour signée plus tard) ; lue
 	// par les requêtes en cours, d'où le pointeur atomique.
 	signed atomic.Pointer[sigupdate.Updater]
+	// bootScript : état de boot.sh, attaché de la même façon (absent hors OpenQIARA Claude).
+	bootScript atomic.Pointer[func() string]
+
+	// home dit si une adresse est de la maison (cross_site.go) : sans mot de
+	// passe, la page ne répond qu'à celles-là.
+	home homenet.Guard
+	// outsiders compte les demandes refusées pour cette raison depuis la
+	// dernière ligne de journal, outsiderSaid date cette ligne (secondes).
+	outsiders    atomic.Int64
+	outsiderSaid atomic.Int64
 }
 
 // listSensors returns the paired sensors with their live state.
@@ -173,6 +185,10 @@ func (s *Server) SetVersion(v string) {
 // SetSignedUpdate attache la mise à jour signée (API /api/v1/update/signed).
 func (s *Server) SetSignedUpdate(u *sigupdate.Updater) { s.signed.Store(u) }
 
+// SetBootScriptState attache l'état de /data/boot.sh (bootsh.Updater.State), montré par
+// /api/v1/update/signed à côté du réglage boot_script.
+func (s *Server) SetBootScriptState(f func() string) { s.bootScript.Store(&f) }
+
 // SetOTA attache le client GitHub Releases et l'installer. Si non
 // appelé, les endpoints /api/update/* renvoient 503.
 func (s *Server) SetOTA(client *ota.Client, installer *ota.Installer) {
@@ -195,17 +211,19 @@ func (s *Server) Start(addr string) error {
 		return err
 	}
 
-	s.srv = &http.Server{
-		Addr:        addr,
-		Handler:     s.handler(mux),
-		ReadTimeout: 10 * time.Second,
-		// No WriteTimeout: SSE connections stay open indefinitely.
-		// Regular handlers have their own deadlines via context if needed.
-	}
+	s.srv = s.httpServer(addr, s.handler(mux))
 
 	go func() {
 		s.log.Info("web server starting", "addr", addr)
-		if err := s.srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		// Ce que fait ListenAndServe, avec le plafond de connexions en plus.
+		if addr == "" {
+			addr = ":http"
+		}
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			err = s.srv.Serve(limitConns(ln, maxConns))
+		}
+		if err != nil && err != http.ErrServerClosed {
 			s.log.Error("web server error", "error", err)
 		}
 	}()
@@ -215,6 +233,31 @@ func (s *Server) Start(addr string) error {
 
 	return nil
 }
+
+// Plafonds du serveur de la page. La caméra a 128 Mo de mémoire, sans fichier
+// d'échange, et le même processus porte l'alarme : ce qu'un appareil défaillant
+// ou malveillant peut lui prendre est borné, loin au-dessus d'un usage normal
+// (un navigateur ouvre six connexions au plus par page).
+const (
+	maxConns       = 128      // connexions ouvertes à la fois ; les suivantes attendent leur tour
+	maxHeaderBytes = 16 << 10 // en-têtes d'une requête (1 Mio par défaut)
+)
+
+// httpServer rend le serveur HTTP de la page, avec ses délais et ses plafonds.
+func (s *Server) httpServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:           addr,
+		Handler:        h,
+		ReadTimeout:    10 * time.Second,
+		MaxHeaderBytes: maxHeaderBytes,
+		// No WriteTimeout: SSE connections stay open indefinitely.
+		// Regular handlers have their own deadlines via context if needed.
+	}
+}
+
+// limitConns borne le nombre de connexions ouvertes à la fois : au-delà,
+// l'acceptation attend qu'une place se libère.
+func limitConns(ln net.Listener, n int) net.Listener { return netutil.LimitListener(ln, n) }
 
 // routes construit le mux complet. Séparé de Start pour que les tests
 // puissent router de vraies requêtes sans ouvrir de socket.

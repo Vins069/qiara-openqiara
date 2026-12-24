@@ -264,6 +264,22 @@ précédente, `/proc/stat`), `load_1m` (`/proc/loadavg`), `wifi_link_quality`
 tourne), `hlcamd_uptime_s` (depuis quand il tourne : une baisse est une relance
 de la vidéo, ce qui précède les coupures SSH observées sur la caméra).
 
+### Diagnostics de la V19
+
+Sur `openqiara/diag/state`, deux champs s'ajoutent :
+
+- `web_no_password` (entité « Page sans mot de passe », `binary_sensor`, classe problème) : vrai tant qu'aucun mot de
+  passe n'est réglé sur la page de la caméra. La page, son API et la vidéo ne répondent alors qu'aux adresses de la
+  maison ;
+- `boot_script` (entité « Script de démarrage », `sensor`) : où en est `/data/boot.sh`. Valeurs : « Pas encore
+  regardé », « En attente (version pas encore validée par QIARA Plus) », « À jour », « Personnel (jamais touché) »,
+  « Plus récent disponible (réglage coupé) », « Remplacé (en service au prochain démarrage) », « Erreur ». Sur une
+  V19 installée par mise à jour signée, l'état normal est « Plus récent disponible (réglage coupé) » : c'est le
+  réglage d'origine, il n'y a rien à faire.
+
+L'entité « Mise à jour signée » vaut « Désactivée » dès que la mise à jour est coupée, quel que soit son dernier
+résultat (avant la V19 : « À jour »).
+
 ### Codec vidéo
 
 Sur `openqiara/diag/state`, trois champs disent le codec de la vidéo : celui

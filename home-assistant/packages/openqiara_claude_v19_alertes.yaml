@@ -1,0 +1,195 @@
+# OpenQIARA Claude V19 : alertes de sécurité de la caméra Qiara dans Home Assistant.
+#
+# Ce fichier s'ajoute aux paquets déjà fournis (V16 : alertes de la caméra ; V17 : mise à jour signée). Il ne les
+# remplace pas et n'y change rien : il ne fait que notifier. Quatre alertes :
+#   1. la mise à jour signée est désactivée : la caméra ne reçoit plus aucun correctif ;
+#   2. la mise à jour signée n'a plus rien vérifié depuis 3 jours, ou le dépôt est injoignable depuis 3 jours ;
+#   3. l'horloge de la caméra n'est pas à l'heure (elle démarre en 1970 et se règle par le réseau) : tant qu'elle ne
+#      l'est pas, la mise à jour signée ne peut rien vérifier ;
+#   4. aucun mot de passe n'est réglé sur la page de la caméra.
+# Chaque alerte s'efface d'elle-même quand la situation est rétablie.
+#
+# Il faut la version V19 sur la caméra : avant, une mise à jour désactivée restait affichée « À jour », et l'entité
+# « Page sans mot de passe » n'existait pas (les alertes 1 et 4 ne se déclencheraient jamais).
+#
+# Installation (même principe que les autres paquets) :
+#   1. dans configuration.yaml, une seule fois :   homeassistant:
+#                                                     packages: !include_dir_named packages
+#   2. copier ce fichier dans /config/packages/ ;
+#   3. Outils de développement > YAML > Vérifier la configuration, puis recharger les automatisations.
+# Retour arrière : supprimer ce fichier de /config/packages/ puis recharger les automatisations.
+#
+# Les identifiants ci-dessous sont ceux que Home Assistant donne par défaut à l'appareil « OpenQiara Caméra » ; si
+# l'appareil a été renommé, remplacer le début « openqiara_camera_ ». Les alertes sont des notifications de Home
+# Assistant (cloche) ; pour les recevoir ailleurs (téléphone, Telegram), ajouter sous chaque « actions » un appel à
+# votre service notify.
+# Une alerte ne vous concerne pas (mise à jour coupée exprès, page laissée sans mot de passe) : désactivez son
+# automatisation dans Paramètres > Automatisations, elle ne reviendra pas.
+# Vérification toutes les 12 h par défaut ; si vous avez réglé un intervalle de plus de 48 h (interval_hours),
+# augmentez le seuil de 3 jours de l'alerte 2 (les deux « 3 * 86400 » et « hours: 72 »).
+
+automation:
+  # --- 1. mise à jour signée désactivée -------------------------------------------------------------------------
+  # Pas de « not_from » ici, contrairement au paquet V17 : si la mise à jour a été coupée puis la caméra redémarrée,
+  # l'état revient « Désactivée » après « indisponible », et il faut le dire quand même.
+  - id: openqiara_maj_signee_desactivee
+    alias: "Caméra Qiara : mise à jour signée désactivée"
+    description: "La mise à jour automatique signée est coupée (page de la caméra, liste « Installation automatique ») : la caméra ne reçoit plus aucun correctif."
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.openqiara_camera_mise_a_jour_signee
+        to: "Désactivée"
+        for: "00:10:00"
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: openqiara_maj_signee_desactivee
+          title: "Caméra Qiara : mise à jour signée désactivée"
+          message: >-
+            La mise à jour automatique de la caméra est désactivée depuis 10 minutes ({{ now().strftime('%d/%m %H:%M') }}) :
+            elle ne recevra plus aucun correctif. Si ce n'est pas voulu, la réactiver sur la page de la caméra
+            (Configuration, « Installation automatique »), et choisir un mot de passe pour cette page.
+            Si c'est voulu, désactiver cette automatisation.
+
+  - id: openqiara_maj_signee_reactivee
+    alias: "Caméra Qiara : mise à jour signée réactivée"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.openqiara_camera_mise_a_jour_signee
+        from: "Désactivée"
+        not_to: ["unavailable", "unknown"]
+    actions:
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: openqiara_maj_signee_desactivee
+
+  # --- 2. plus de vérification depuis 3 jours, ou dépôt injoignable depuis 3 jours ---------------------------------
+  # La date de la dernière vérification avance même quand le dépôt ne répond pas : d'où les deux déclencheurs.
+  # Rien n'est signalé caméra hors ligne (alerte du paquet V16), horloge pas à l'heure (alerte 3) ou mise à jour
+  # désactivée (alerte 1).
+  - id: openqiara_maj_signee_verification_en_retard
+    alias: "Caméra Qiara : mise à jour signée sans vérification depuis 3 jours"
+    description: "La caméra n'a plus vérifié les mises à jour signées depuis 3 jours, ou le dépôt ne répond plus depuis 3 jours."
+    mode: single
+    triggers:
+      - trigger: template
+        id: retard
+        value_template: >-
+          {% set t = as_timestamp(states('sensor.openqiara_camera_derniere_verification_des_mises_a_jour_signees'), 0) %}
+          {{ t > 0 and as_timestamp(now()) - t > 3 * 86400 }}
+      - trigger: state
+        id: injoignable
+        entity_id: sensor.openqiara_camera_mise_a_jour_signee
+        to: "Dépôt injoignable ou réponse refusée"
+        for:
+          hours: 72
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.openqiara_camera_en_ligne
+        state: "on"
+      - condition: state
+        entity_id: binary_sensor.openqiara_camera_horloge_synchronisee
+        state: "on"
+      - condition: template
+        value_template: "{{ not is_state('sensor.openqiara_camera_mise_a_jour_signee', 'Désactivée') }}"
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: openqiara_maj_signee_retard
+          title: "Caméra Qiara : mise à jour signée en retard"
+          message: >-
+            {% if trigger.id == 'injoignable' %}Le dépôt des mises à jour ne répond plus à la caméra depuis 3 jours
+            {% else %}La caméra n'a plus vérifié les mises à jour depuis plus de 3 jours{% endif %}
+            (état : {{ states('sensor.openqiara_camera_mise_a_jour_signee') }} ; dernière vérification :
+            {{ as_timestamp(states('sensor.openqiara_camera_derniere_verification_des_mises_a_jour_signees'), 0) | timestamp_custom('%d/%m %H:%M', true, 'inconnue') }}).
+            Tant que cela dure, elle ne reçoit aucun correctif. À regarder : l'accès de la caméra à Internet (github.com),
+            et le détail donné par GET /api/v1/update/signed, champ « status.message ».
+
+  - id: openqiara_maj_signee_verification_reprise
+    alias: "Caméra Qiara : mise à jour signée de nouveau vérifiée"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.openqiara_camera_mise_a_jour_signee
+        to: "À jour"
+      - trigger: state
+        entity_id: sensor.openqiara_camera_mise_a_jour_signee
+        to: "Installée"
+    actions:
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: openqiara_maj_signee_retard
+
+  # --- 3. horloge de la caméra pas à l'heure ------------------------------------------------------------------------
+  # La caméra n'a pas d'horloge matérielle : elle démarre en 1970 et reçoit l'heure du réseau en quelques minutes.
+  - id: openqiara_horloge_non_synchronisee
+    alias: "Caméra Qiara : horloge pas à l'heure"
+    description: "L'horloge de la caméra n'est pas réglée 15 minutes après son retour : la mise à jour signée ne peut rien vérifier, et les dates de la caméra sont fausses."
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.openqiara_camera_horloge_synchronisee
+        to: "off"
+        for: "00:15:00"
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.openqiara_camera_en_ligne
+        state: "on"
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: openqiara_horloge
+          title: "Caméra Qiara : horloge pas à l'heure"
+          message: >-
+            L'horloge de la caméra n'est pas réglée depuis 15 minutes ({{ now().strftime('%d/%m %H:%M') }}). Elle se règle
+            seule par le réseau : vérifier que la caméra atteint Internet (serveurs de temps). En attendant, la mise à
+            jour signée ne peut rien vérifier (« Dépôt injoignable ») ; l'alarme, elle, fonctionne.
+
+  - id: openqiara_horloge_synchronisee
+    alias: "Caméra Qiara : horloge de nouveau à l'heure"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.openqiara_camera_horloge_synchronisee
+        to: "on"
+    actions:
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: openqiara_horloge
+
+  # --- 4. page de la caméra sans mot de passe -----------------------------------------------------------------------
+  # Depuis la V19, sans mot de passe, la page (et le flux RTSP) ne répond qu'aux appareils du réseau de la maison.
+  # Tout appareil de ce réseau peut quand même désarmer l'alarme par la page : un mot de passe reste conseillé.
+  - id: openqiara_page_sans_mot_de_passe
+    alias: "Caméra Qiara : page sans mot de passe"
+    description: "Aucun mot de passe n'est réglé sur la page de la caméra : tout appareil du réseau de la maison peut la piloter (alarme, codes du clavier, réglages)."
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.openqiara_camera_page_sans_mot_de_passe
+        to: "on"
+        for: "00:10:00"
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: openqiara_page_mot_de_passe
+          title: "Caméra Qiara : page sans mot de passe"
+          message: >-
+            Aucun mot de passe n'est réglé sur la page de la caméra : tout appareil du réseau de la maison peut désarmer
+            l'alarme, lire les codes du clavier et changer les réglages. En choisir un : page de la caméra,
+            Configuration, « Nouveau mot de passe admin » (utilisateur « admin »). Si c'est voulu, désactiver cette
+            automatisation.
+
+  - id: openqiara_page_avec_mot_de_passe
+    alias: "Caméra Qiara : page protégée par un mot de passe"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.openqiara_camera_page_sans_mot_de_passe
+        to: "off"
+    actions:
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: openqiara_page_mot_de_passe

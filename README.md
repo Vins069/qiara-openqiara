@@ -1,8 +1,8 @@
-# OpenQIARA Claude V18 et QIARA Plus v10
+# OpenQIARA Claude V19 et QIARA Plus v10
 
 Distribution prête à l'emploi d'[OpenQiara](https://github.com/Caligone/openqiara) pour les caméras **Qiara**, le modèle rond à cache (« HOMELABCAM »). Elle remet la caméra et ses capteurs 868 MHz en service **en local, dans Home Assistant**, sans le cloud Qiara, arrêté depuis octobre 2025.
 
-**Télécharger** : [paquet/OpenQIARA-Claude-V18.zip](paquet/OpenQIARA-Claude-V18.zip). Son empreinte SHA-256 est dans [paquet/OpenQIARA-Claude-V18.zip.sha256](paquet/OpenQIARA-Claude-V18.zip.sha256). La [dernière release](../../releases/latest) porte la version signée pour la mise à jour automatique (`update.json`, `update.json.sig`, `openqiarad-claude-v18`) et l'outil `oqsign`.
+**Télécharger** : [paquet/OpenQIARA-Claude-V19.zip](paquet/OpenQIARA-Claude-V19.zip). Son empreinte SHA-256 est dans [paquet/OpenQIARA-Claude-V19.zip.sha256](paquet/OpenQIARA-Claude-V19.zip.sha256). La [dernière release](../../releases/latest) porte la version signée pour la mise à jour automatique (`update.json`, `update.json.sig`, `openqiarad-claude-v19`) et l'outil `oqsign`.
 
 ## Qu'est-ce que c'est ?
 
@@ -10,15 +10,73 @@ Le kit Qiara comprend une caméra, des détecteurs d'ouverture et de mouvement, 
 
 [OpenQiara](https://github.com/Caligone/openqiara), écrit par Caligone, remplace la partie cloud par un petit programme qui tourne directement sur la caméra. Il pilote la radio des capteurs, fait tourner l'alarme et publie tout dans Home Assistant par MQTT.
 
-**OpenQIARA Claude V18** reprend OpenQiara v0.1.0-rc.23 et y ajoute la vidéo H.265, les réglages d'image, la santé de la caméra, une installation sans édition à la main et, depuis la V17, la mise à jour automatique signée. **QIARA Plus v10** est une couche de fiabilité installée à côté : elle relance ce qui se bloque et permet de revenir en arrière après une mise à jour ratée.
+**OpenQIARA Claude V19** reprend OpenQiara v0.1.0-rc.23 et y ajoute la vidéo H.265, les réglages d'image, la santé de la caméra, une installation sans édition à la main et, depuis la V17, la mise à jour automatique signée. **QIARA Plus v10** est une couche de fiabilité installée à côté : elle relance ce qui se bloque et permet de revenir en arrière après une mise à jour ratée.
 
 ```
  Capteurs 868 MHz ──radio──► Caméra Qiara ──MQTT──► Home Assistant (+ Alarmo)
- (ouverture, mouvement,      OpenQIARA Claude V18
+ (ouverture, mouvement,      OpenQIARA Claude V19
   sirène, clavier)           QIARA Plus v10       ──RTSP──► Frigate, go2rtc, lecteur vidéo
 ```
 
-Rien ne sort de votre réseau : ni image, ni donnée de capteur. La seule connexion voulue vers Internet est la lecture, toutes les 12 heures, de la dernière version signée publiée sur GitHub (mise à jour automatique, coupable à tout moment).
+Rien ne sort de votre réseau : ni image, ni donnée de capteur. Vers Internet, la caméra ne fait que trois choses : se mettre à l'heure, résoudre des noms (DNS, serveur 8.8.8.8) et lire, toutes les 12 heures, la dernière version signée publiée sur GitHub (mise à jour automatique, que vous pouvez couper à tout moment).
+
+## Nouveau dans la V19
+
+Cette version corrige les difficultés signalées par les utilisateurs ([issues](../../issues)). Le flux vidéo ne change pas : H.265, débit et réglages d'image sont ceux de la V18.
+
+### Vidéo absente et redémarrages
+
+- **La caméra relance elle-même la vidéo, sans redémarrer.** Si le programme vidéo du constructeur (`hlcamd`) manque depuis une minute, OpenQiara le relance avec le même codec et les mêmes réglages. Il ne le fait jamais pendant les six premières minutes après l'allumage : le démarrage normal a ainsi le temps de finir.
+- **Trois relances par heure au plus.** Au-delà, ou si la vidéo relancée ne donne aucune image, QIARA Plus redémarre la caméra, comme avant.
+- **Le cas corrigé** : jusqu'à la V17, si le Wi-Fi n'était pas prêt au bon moment du démarrage, la vidéo n'était jamais lancée. La caméra redémarrait alors jusqu'à trois fois en six heures, puis restait sans vidéo.
+- **Caméra dont le `boot.sh` a été modifié** : OpenQiara n'y relance qu'une vidéo qu'il a vue en marche depuis l'allumage, avec exactement la même ligne de commande. Il ne retient cette ligne qu'une fois le programme vidéo en marche depuis six minutes : une vidéo arrêtée plus tôt, par exemple celle qu'un script personnel remplace peu après l'allumage, n'est jamais relancée. Si aucune vidéo n'a tenu six minutes, il ne lance rien et l'écrit une fois au journal : la caméra se comporte alors comme en V18.
+- **Arrêter la vidéo à la main** : `touch /tmp/hlcamd.arret` avant d'arrêter `hlcamd`. Tant que ce fichier existe, rien n'est relancé. `rm /tmp/hlcamd.arret` y met fin. Le fichier disparaît au redémarrage de la caméra. QIARA Plus ne connaît pas cette pause : après 10 minutes sans vidéo, il redémarre la caméra.
+
+### Mise à jour automatique
+
+- **Visible et réglable sur la page de la caméra** : onglet Configuration, partie « Avancé », « Mises à jour », liste « Installation automatique ». La page montre l'état et la date de la dernière vérification. La mise à jour signée est active par défaut : il n'y a rien à faire.
+- **État « Désactivée »** : une mise à jour coupée s'affiche « Désactivée » dans Home Assistant. Avant, elle restait affichée « À jour ».
+- **Horloge pas à l'heure** : la caméra démarre en 1970 et se règle par le réseau. Tant qu'elle n'est pas à l'heure, l'état est « Dépôt injoignable » et la page dit pourquoi.
+- **Même clé, numéro 19** : la V19 est signée avec la clé déjà connue des V17 et V18. Elles la reçoivent donc sans intervention.
+
+### Script de démarrage
+
+Le script `/data/boot.sh` lance la caméra à chaque allumage. La mise à jour signée ne remplace que le programme.
+
+- **La V19 sait mettre ce script à jour, mais ce réglage est coupé par défaut.** Le script de la V19 n'a encore démarré aucune vraie caméra, et rien ne remettrait l'ancien tout seul s'il échouait. Il n'est pas nécessaire non plus : avec le script d'origine d'une V17 ou d'une V18, la V19 relance la vidéo elle-même.
+- **Coupé, rien n'est écrit** sur la caméra pour `boot.sh`. Home Assistant (entité « Script de démarrage ») et la page disent seulement qu'un script plus récent existe.
+- **Pour l'activer** : page de la caméra, Configuration, « Avancé », « Mises à jour », liste « Script de démarrage (boot.sh) », choix « Mis à jour avec la version », puis Enregistrer.
+- **Ce qui se passe alors** : le script est remplacé dans la demi-heure, pour le démarrage suivant. Il faut QIARA Plus, une version validée par lui, et 1 Mo libre sur `/data`. Seul un script d'origine de la V17 ou de la V18 est remplacé. Un `boot.sh` que vous avez modifié n'est jamais touché. L'ancien est gardé dans `/data/boot.sh.avant-v19`.
+- **Pour revenir à l'ancien** : `cp /data/boot.sh.avant-v19 /data/boot.sh`. Il n'est plus remplacé ensuite.
+- **Autre chemin** : la mise à niveau SSH (étape 5b) pose toujours le script de la V19, même sur un `boot.sh` modifié. Elle garde le précédent dans `/data/boot.sh.precedent`.
+
+### Sécurité : page et vidéo réservées à la maison
+
+- **Sans mot de passe, la page ne répond qu'au réseau de la maison.** C'est vrai aussi pour la vidéo, en RTSP comme dans la page. Un appareil d'Internet reçoit un refus pour la page et la vidéo, même si la box laisse passer l'IPv6.
+- **Rien ne change à la maison** : Home Assistant, Frigate, go2rtc et vos navigateurs lisent la caméra comme avant. Un VPN de type Tailscale compte comme la maison.
+- **Pour régler un mot de passe** : depuis la maison, page de la caméra, Configuration, « Sécurité », « Nouveau mot de passe admin » (8 caractères au moins), puis « Changer le mot de passe ». L'utilisateur est `admin`.
+- **Avec un mot de passe**, la page répond comme avant à toute adresse, et demande ce mot de passe. Le flux RTSP est alors donné lui aussi à toute adresse, et il n'a jamais de mot de passe. N'ouvrez donc aucun port de la box vers la caméra, et gardez le pare-feu IPv6 de la box activé.
+- **Conseil** : réglez un mot de passe même si la caméra ne sort pas de la maison. Sans lui, tout appareil du réseau peut désarmer l'alarme.
+
+### Home Assistant
+
+- **Nouveau paquet d'alertes** `openqiara_claude_v19_alertes.yaml`, à copier dans `/config/packages/` à côté des deux autres (étape 7). Quatre alertes : mise à jour désactivée ; aucune vérification depuis 3 jours ; horloge pas à l'heure ; page sans mot de passe. Chacune s'efface seule.
+- **Deux entités nouvelles** : « Page sans mot de passe » et « Script de démarrage ».
+- **L'alerte « page sans mot de passe » se déclenchera** sur une installation sans mot de passe. Réglez-en un, ou désactivez cette automatisation.
+
+### Installation
+
+- **Nom du Wi-Fi contrôlé** avant d'écrire la carte SD, avec un mode diagnostic et un mode correction si la caméra devient rouge ([voir plus bas](#la-caméra-devient-rouge)).
+- **Ménage de la carte SD proposé** : les anciens enregistrements de l'application Qiara, que plus rien n'effaçait, peuvent être effacés. Rien n'est effacé sans votre réponse « o ». Si la carte est trop pleine pour recevoir le paquet, la mise à niveau SSH propose ce ménage d'abord, au lieu de refuser.
+- **La mise à niveau SSH regarde l'alarme** : alarme armée, elle s'arrête sans rien écrire et l'explique.
+
+### Passer à la V19
+
+- **Depuis la V17 ou la V18** : la caméra l'installe d'elle-même à la vérification suivante (toutes les 12 heures). Il faut pour cela QIARA Plus, la mise à jour signée active, l'alarme désarmée, environ 46 Mo libres sur la carte (`/media`) et, cache ouvert, une vidéo qui fonctionne. Cache fermé, la vidéo n'est pas contrôlée.
+- **Si la vidéo est absente, si la caméra redémarre souvent ou si la carte est pleine** : faites la mise à niveau SSH (étape 5b). La mise à jour automatique attend une vidéo qui coule.
+- **Depuis la V16** : mise à niveau SSH (étape 5b).
+- **Une version qui rate son essai n'est plus proposée** à cette caméra (Wi-Fi coupé pendant l'essai, par exemple). Elle recevra la suivante. Pour l'avoir quand même : mise à niveau SSH.
+- **Avant toute mise à niveau SSH** : désarmez l'alarme, et gardez le dossier `sauvegarde-camera-<date>/` que l'outil crée sur votre ordinateur.
 
 ## Nouveau dans la V18
 
@@ -125,12 +183,12 @@ Comptez 30 minutes, dont 10 à 15 où la caméra travaille seule.
 
 ### Étape 1 : télécharger et vérifier le paquet
 
-1. Téléchargez [OpenQIARA-Claude-V18.zip](paquet/OpenQIARA-Claude-V18.zip) et [son fichier .sha256](paquet/OpenQIARA-Claude-V18.zip.sha256) dans le même dossier.
+1. Téléchargez [OpenQIARA-Claude-V19.zip](paquet/OpenQIARA-Claude-V19.zip) et [son fichier .sha256](paquet/OpenQIARA-Claude-V19.zip.sha256) dans le même dossier.
 2. Vérifiez que le fichier n'a pas été abîmé. La commande doit répondre « OK », ou afficher la même empreinte que le fichier `.sha256` :
-   - Linux : `sha256sum -c OpenQIARA-Claude-V18.zip.sha256`
-   - macOS : `shasum -a 256 -c OpenQIARA-Claude-V18.zip.sha256`
-   - Windows (PowerShell) : `Get-FileHash .\OpenQIARA-Claude-V18.zip -Algorithm SHA256`
-3. Décompressez le zip. Vous obtenez un dossier `OpenQIARA-Claude-V18` : toutes les commandes suivantes se lancent depuis ce dossier.
+   - Linux : `sha256sum -c OpenQIARA-Claude-V19.zip.sha256`
+   - macOS : `shasum -a 256 -c OpenQIARA-Claude-V19.zip.sha256`
+   - Windows (PowerShell) : `Get-FileHash .\OpenQIARA-Claude-V19.zip -Algorithm SHA256`
+3. Décompressez le zip. Vous obtenez un dossier `OpenQIARA-Claude-V19` : toutes les commandes suivantes se lancent depuis ce dossier.
 
 ### Étape 2 : préparer Home Assistant
 
@@ -214,14 +272,24 @@ Remplissez `CAMERA_ADRESSE`, puis lancez :
 - **Linux et macOS** : `bash mettre-a-niveau.sh`
 - **Windows** : `powershell -ExecutionPolicy Bypass -File .\Mettre-a-niveau.ps1` (WSL est nécessaire, usbipd-win non)
 
+**Désarmez l'alarme avant de commencer.** La caméra redémarre une fois, et la radio de l'alarme s'arrête une à deux minutes : pendant ce temps, un capteur qui s'ouvre n'est pas vu. Comptez 10 à 20 minutes.
+
 L'outil se déroule ainsi :
 
-1. il contrôle la caméra sans rien modifier ;
-2. il sauvegarde `openqiara.json`, `boot.sh` et `post_boot.sh` dans `sauvegarde-camera-<date>/` ;
+1. il contrôle la caméra sans rien modifier. Il lit aussi l'état de l'alarme : si elle est armée, il s'arrête et l'explique ;
+2. il sauvegarde `openqiara.json`, `boot.sh` et `post_boot.sh` dans `sauvegarde-camera-<date>/`, sur votre ordinateur. Gardez ce dossier ;
 3. il envoie le paquet en vérifiant les empreintes ;
-4. il suit l'installation et affiche le rapport à la fin.
+4. il remplace `boot.sh` par celui de la V19 et garde le précédent sur la caméra (`/data/boot.sh.precedent`) ;
+5. il suit l'installation et affiche le rapport à la fin.
 
 Les capteurs, la configuration MQTT et vos réglages sont gardés. Un codec ou un débit déjà choisi sur la caméra n'est pas remplacé. HomeKit actif et H.265 sont incompatibles : l'outil refuse alors et explique pourquoi.
+
+Cas particuliers :
+
+- **Alarme gérée par Alarmo avec un mot de passe sur la page** : l'outil ne peut pas lire l'état de l'alarme. Il le dit et vous demande de vérifier vous-même.
+- **Carte presque pleine** : l'outil propose d'effacer les anciens enregistrements de l'application Qiara avant d'envoyer le paquet ([détails](#la-carte-sd-est-presque-pleine)).
+- **Passer outre l'alarme armée**, en connaissance de cause : option `--alarme-armee` (`-AlarmeArmee` sous Windows).
+- **Sans QIARA Plus** (`QIARA_PLUS=non`) : si la V19 ne tient pas en marche, l'installeur remet le programme d'origine.
 
 ### Étape 6 : vérifier l'installation
 
@@ -243,15 +311,15 @@ Le rapport indique si l'installation a réussi, si la liaison MQTT est établie 
         packages: !include_dir_named packages
       ```
 
-   2. copiez `home-assistant/packages/openqiara_claude_v16.yaml` et `home-assistant/packages/openqiara_claude_v17_mise_a_jour_signee.yaml` dans `/config/packages/` (et retirez `openqiara_claude_v15.yaml` si vous l'aviez : les identifiants des automatisations ne portent plus de numéro de version) ;
+   2. copiez les trois fichiers de `home-assistant/packages/` dans `/config/packages/` : `openqiara_claude_v16.yaml`, `openqiara_claude_v17_mise_a_jour_signee.yaml` et `openqiara_claude_v19_alertes.yaml` (retirez `openqiara_claude_v15.yaml` si vous l'aviez : les identifiants des automatisations ne portent plus de numéro de version) ;
    3. vérifiez la configuration (Outils de développement, YAML) et redémarrez.
 
-   Le premier paquet ajoute 8 automatisations : caméra hors ligne et retour, aucune image servie parce que le codec diffère du réglage et retour, détecteur de mouvement remis à zéro après un redémarrage de la caméra, redémarrage par QIARA Plus, mise à jour en essai trop longue, carte presque pleine. Le second en ajoute 4 pour la mise à jour signée : essai, installation, retour arrière, refus.
+   Le premier paquet ajoute 8 automatisations : caméra hors ligne et retour, aucune image servie parce que le codec diffère du réglage et retour, détecteur de mouvement remis à zéro après un redémarrage de la caméra, redémarrage par QIARA Plus, mise à jour en essai trop longue, carte presque pleine. Le second en ajoute 4 pour la mise à jour signée : essai, installation, retour arrière, refus. Le troisième, nouveau en V19, en ajoute 8 pour quatre alertes et leur fin : mise à jour désactivée, aucune vérification depuis 3 jours, horloge pas à l'heure, page sans mot de passe. Une alerte qui ne vous concerne pas se désactive dans Paramètres, Automatisations.
 4. **Tableau de bord** : `home-assistant/tableau-de-bord-camera.yaml` est une vue prête, avec l'état, les réglages d'image et la maintenance. Collez-la dans l'éditeur YAML brut d'un tableau de bord.
-5. **Image en direct** : `rtsp://<adresse de la caméra>:8554/openqiara`, à lire avec Frigate, go2rtc ou l'intégration « Caméra générique ».
+5. **Image en direct** : `rtsp://<adresse de la caméra>:8554/openqiara`, à lire avec Frigate, go2rtc ou l'intégration « Caméra générique ». Sans mot de passe sur la page, ce flux n'est donné qu'aux appareils de la maison.
    - En H.265, le navigateur lit par WebRTC : Frigate 0.16.3 et plus, Home Assistant 2026.5.3 et plus, Chrome 136 et plus, ou les applications Home Assistant.
    - Firefox ne lit pas le H.265 : prévoyez une sortie H.264 dans go2rtc.
-6. **Interface web de la caméra** : ouvrez `http://<adresse de la caméra>` **dès la fin de l'installation** et choisissez le mot de passe administrateur. Tant qu'il n'est pas choisi, n'importe quel appareil du réseau local peut le fixer.
+6. **Interface web de la caméra** : ouvrez `http://<adresse de la caméra>` **dès la fin de l'installation** et choisissez le mot de passe administrateur (Configuration, « Sécurité », « Nouveau mot de passe admin »). Tant qu'il n'est pas choisi, la page ne répond qu'aux appareils de la maison, mais n'importe lequel d'entre eux peut le fixer ou désarmer l'alarme.
 
 ### Étape 8 : changer un réglage plus tard
 
@@ -272,6 +340,15 @@ Autres exemples : `debit 3000000`, `image-cle 2`, `detection non`, `reglages-ima
 | Windows : le lecteur n'apparaît pas dans WSL | Lancez `wsl --update`, prenez un lecteur de carte USB externe, relancez PowerShell en administrateur |
 | Windows : « lancer PowerShell en tant qu'administrateur » | Clic droit sur PowerShell, Exécuter en tant qu'administrateur |
 | La caméra n'apparaît pas dans Home Assistant | Attendez 15 minutes, puis lancez la commande de l'étape 6. Vérifiez l'adresse et le compte MQTT. |
+| La caméra redémarre souvent, ou « vidéo absente » | Passez à la V19 par la mise à niveau SSH (étape 5b) |
+| La mise à niveau SSH s'arrête : « l'alarme n'est pas désarmée » | Désarmez l'alarme, puis relancez. Rien n'a été écrit |
+| La mise à niveau SSH s'arrête : « 60000 nécessaires » | La carte est pleine : voir [La carte SD est presque pleine](#la-carte-sd-est-presque-pleine) |
+| La page répond « 403 » depuis l'extérieur | Aucun mot de passe n'est réglé : réglez-en un depuis la maison (voir « Nouveau dans la V19 ») |
+| Home Assistant : mise à jour signée « Désactivée » | Elle a été coupée : page de la caméra, Configuration, « Avancé », « Installation automatique » |
+| Home Assistant : mise à jour signée « Dépôt injoignable » | Vérifiez l'accès à Internet de la caméra. Si l'horloge n'est pas à l'heure, la page le dit |
+| Windows : « WSL ne sait pas lire ce chemin » | Le paquet est sur un partage réseau ou un lecteur amovible : copiez-le sur le disque C: |
+| Windows : « sa distribution par défaut n'a pas bash » | `wsl --set-default Ubuntu`, puis relancez |
+| Alerte « place », carte SD presque pleine | Voir [La carte SD est presque pleine](#la-carte-sd-est-presque-pleine) |
 | L'image ne s'affiche pas dans le navigateur | H.265 : utilisez Chrome ou l'application Home Assistant, ou passez en H.264 (étape 8) |
 | HomeKit ne voit pas la caméra | HomeKit n'accepte que le H.264 : `reglage.sh codec h264` |
 | La mise à niveau signale une clé d'hôte changée | La caméra a régénéré sa clé : l'outil indique quel fichier effacer |
@@ -289,6 +366,32 @@ La cause la plus courante est un nom de Wi-Fi inexact : majuscules, espaces et t
 
 Le rapport `diagnostic-carte-<date>.txt` ne contient aucun mot de passe, mais il contient le nom de votre Wi-Fi : relisez-le avant de le joindre à un ticket.
 
+### La carte SD est presque pleine
+
+Le dossier `/media/720p` contient les anciens enregistrements de l'application Qiara. Ce service est arrêté : plus rien ne les lit ni ne les efface. Pour connaître leur taille :
+
+```
+ssh root@<adresse de la caméra> du -sh /media/720p
+```
+
+La mise à niveau SSH (étape 5b) et la préparation de la carte SD proposent de les effacer s'ils prennent beaucoup de place (50 Mo et plus). L'effacement est définitif, et ne se fait qu'après votre réponse « o ». Le rapport d'installation dit ensuite ce qui a été fait.
+
+Si la carte est trop pleine pour recevoir le paquet (moins de 60 Mo libres), la mise à niveau SSH ne refuse plus d'emblée : elle propose d'abord cet effacement, le fait tout de suite si vous répondez « o », puis continue. Elle ne le fait jamais avec l'option `--oui`.
+
+Pour les effacer à la main, alarme désarmée ou non (la caméra continue de tourner) :
+
+```
+ssh root@<adresse de la caméra> 'pidof hls || find /media/720p -mindepth 1 -maxdepth 1 -exec rm -rf {} \;'
+```
+
+La commande n'efface rien si l'ancien service d'enregistrement (`hls`) tourne encore ; elle affiche alors un numéro. Le dossier `/media/720p` lui-même est gardé.
+
+Le diagnostic à joindre à un ticket :
+
+```
+ssh root@<adresse de la caméra> 'df -h /media /data; du -sh /media/720p /media/oqc /media/qp 2>/dev/null'
+```
+
 ## Revenir en arrière
 
 Dans cet ordre, sur la caméra :
@@ -296,7 +399,9 @@ Dans cet ordre, sur la caméra :
 1. services du cloud : `sh /media/oqc/services-cloud.sh retour` ;
 2. QIARA Plus : `sh /media/oqc/qp-setup.sh uninstall --yes`.
 
-Pour restaurer la carte complète, avec la sauvegarde `sauvegarde-carte-<date>/`, suivez la procédure de [LISEZ-MOI.md](LISEZ-MOI.md#4-après-linstallation).
+Pour revenir à la version précédente du programme après une mise à jour : bouton « Revenir à la version précédente » de QIARA Plus dans Home Assistant. Pour revenir à l'ancien script de démarrage : `cp /data/boot.sh.avant-v19 /data/boot.sh` (après le réglage de la page) ou `cp /data/boot.sh.precedent /data/boot.sh` (après une mise à niveau SSH).
+
+Pour restaurer la carte complète, avec la sauvegarde `sauvegarde-carte-<date>/`, suivez la procédure de [LISEZ-MOI.md](LISEZ-MOI.md#4-après-linstallation). **Gardez vos dossiers de sauvegarde** (`sauvegarde-carte-<date>/`, `sauvegarde-camera-<date>/`) : ils contiennent l'appairage des capteurs et votre configuration. Ils contiennent aussi vos mots de passe : ne les partagez pas.
 
 ## Contenu du dépôt
 
@@ -307,15 +412,26 @@ Pour restaurer la carte complète, avec la sauvegarde `sauvegarde-carte-<date>/`
 | `camera/oqc/` | Installeur exécuté par la caméra, réglages vidéo, neutralisation des services du cloud |
 | `openqiara/` | Sources d'OpenQiara (Go), avec les modifications de cette distribution, dont `cmd/oqsign` (signature) et `internal/sigupdate` (mise à jour signée) |
 | `qiara-plus/` | Sources, outils construits (`dist/`) et suites d'essais de QIARA Plus |
-| `home-assistant/` | Paquets d'alertes (caméra, mise à jour signée) et vue de tableau de bord |
-| `essais/simulateur-windows/` | Simulateur des scripts Windows : faux `wsl.exe` et `usbipd.exe`, 32 scénarios, rejeu sous Linux |
-| `essais/carte-sd/` | Fausse carte SD et essais du contrôle du Wi-Fi, du diagnostic et de la correction (34 essais) |
-| `outils/` | Mesure d'un flux RTSP (H.264 et H.265) |
+| `home-assistant/` | Paquets d'alertes (caméra, mise à jour signée, alertes de la V19) et vue de tableau de bord |
+| `essais/simulateur-windows/` | Simulateur des scripts Windows : faux `wsl.exe` et `usbipd.exe`, 37 scénarios, rejeu sous Linux, contrôle statique des scripts |
+| `essais/carte-sd/` | Fausse carte SD et essais du contrôle du Wi-Fi, du diagnostic et de la correction (41 essais) |
+| `essais/scripts-camera/` | Caméra simulée pour les scripts de la mise à niveau SSH et de l'installeur, joués avec le shell de la caméra (BusyBox ash) |
+| `essais/page-web/` | Essai de la page de la caméra dans un vrai navigateur |
+| `outils/` | Mesure d'un flux RTSP (H.264 et H.265) ; `verifier-paquet.sh` compare le zip aux sources |
 
-Le mode d'emploi complet, également présent dans le zip, est [LISEZ-MOI.md](LISEZ-MOI.md). Pour reconstruire le paquet : `sh construire-paquet.sh`. Il faut Go 1.26.12, zig 0.17.0, UPX et zip (`build-arm.sh` refuse d'autres versions de Go et de zig), et les binaires obtenus sont identiques à ceux du paquet.
+Le mode d'emploi complet, également présent dans le zip, est [LISEZ-MOI.md](LISEZ-MOI.md). Pour reconstruire le paquet : `GOTOOLCHAIN=go1.26.12 sh construire-paquet.sh 2026-12-24 19`, depuis un dépôt propre. Il faut Go 1.26.12, zig 0.17.0, UPX 4.2.2, zip et unzip (`build-arm.sh` refuse d'autres versions de Go et de zig). Le binaire obtenu est identique, octet pour octet, à celui du paquet ; l'empreinte du zip, elle, change à chaque construction (dates des fichiers). `sh outils/verifier-paquet.sh` contrôle que le zip du dépôt correspond aux sources.
 
 ## État des essais
 
+- **V19 : sur banc seulement (24/12/2026).** La V19 n'a encore tourné sur aucune vraie caméra. Ce qui suit a été obtenu sans caméra, sur une machine Linux, et sur un PC Windows 11 pour les scripts Windows.
+  - **Code** : `go vet` sans message ; tests Go avec détection des accès concurrents (Go 1.26.12) : 31 paquets, 723 essais, 715 réussis, 8 ignorés, 0 échec. Le flux H.265 servi est comparé image par image avec et sans le filtre des adresses : identique.
+  - **Scripts de la caméra** (mise à niveau SSH et installeur) : caméra simulée, 7 cas, 90 contrôles, joués avec trois shells dont celui de la caméra (BusyBox ash) : 270 réussis sur 270. La commande `timeout`, absente de la vraie caméra, l'est aussi du banc.
+  - **Page de la caméra** dans un vrai navigateur (Chromium) : 31 contrôles sur 31.
+  - **Contrôle du Wi-Fi, diagnostic, correction, ménage** : 41 essais sur 41 sur une fausse carte SD.
+  - **QIARA Plus** (inchangé depuis la V18) : 10 suites rejouées, 271 contrôles, 0 échec, sur la machine de construction et non sur le shell de la caméra émulé. Trois suites demandent le banc ARM et n'ont pas été rejouées.
+  - **Paquet** : binaire ARM construit deux fois, même empreinte ; zip comparé aux sources, 28 contrôles sans écart.
+  - **Scripts Windows** : contrôle statique (29 contrôles) ; simulateur rejoué le 24/12/2026 sous Windows PowerShell 5.1 sur un PC Windows 11 : 37 scénarios, 0 échec.
+- **Pas encore essayé avec la V19** : le démarrage d'une vraie caméra avec son script de démarrage ; la relance de la vidéo par la caméra sur le vrai matériel ; le passage automatique d'une V17 ou d'une V18 à la V19 ; les nouvelles alertes dans un vrai Home Assistant ; la mise à niveau SSH sur une vraie caméra.
 - **Caméra réelle, V18** : installée le 23/12/2026 sur la caméra de l'auteur, alarme désarmée, essai puis validation par QIARA Plus (4 minutes), sans coupure du Wi-Fi. Contrôlés après, cache ouvert : H.265 1080p, 592 images lues en 20 secondes, aucune erreur de décodage. Armement et désarmement au clavier avec Alarmo réussis. La détection de personnes sous alarme et un déclenchement réel n'ont pas été essayés avec cette version.
 - **Banc, V18** : V17 et V18 comparées sur un noyau ARM complet émulé (flux H.265 en RTSP et HLS, capteurs, sirène, cache, coupure du courtier MQTT) ; deux relectures indépendantes ; aller et retour V17/V18 avec une configuration identique.
 - **Caméra réelle, V17** : installée le 21/11/2026 sur la caméra de l'auteur par la mise à niveau manuelle, alarme désarmée, essai puis validation par QIARA Plus (4 minutes). Contrôlés après : journal sans erreur, mémoire normale, vidéo H.265 à 2,5 Mbit/s réglée, capteurs, sirène et clavier joignables, 93 entités disponibles dans Home Assistant. L'image n'a pas été contrôlée à cette occasion (cache fermé). La première vérification de mise à jour signée répond « dépôt injoignable » tant qu'aucune release signée n'est publiée : comportement attendu.
@@ -325,9 +441,9 @@ Le mode d'emploi complet, également présent dans le zip, est [LISEZ-MOI.md](LI
   - mise à niveau par SSH d'une caméra sous OpenQiara rc22, d'une caméra sous V15, et relance ;
   - changement de réglage ;
   - reprises après coupure.
-- **Code** : tests Go de la V18 (28 paquets, avec détection des accès concurrents, Go 1.26.12) : 559 réussis, 7 ignorés, 0 échec. Pour la V17 : les paquets touchés, rejoués sous qemu ARMv7 : 371 réussis, 0 échec ; 13 suites QIARA Plus (341 contrôles) sur le vrai shell de la caméra émulé, sans échec ; construction du binaire deux fois avec la même somme SHA-256.
-- **Windows** : les deux scripts sont éprouvés par le simulateur sous Windows PowerShell 5.1 réel (32 scénarios sur 32 sur la V18, le 23/12/2026). La recherche des réseaux Wi-Fi a été essayée sur un vrai PC Windows 11.
-- **Contrôle du Wi-Fi, diagnostic, correction** : 34 essais sur 34 sur une fausse carte SD, dont une écriture en panne (la carte est remise dans son état de départ). Pas encore essayés sur une vraie carte, ni avec le journal réel d'une caméra qui n'a pas trouvé son Wi-Fi.
+- **Code, V18 et V17** : tests Go de la V18 (28 paquets, avec détection des accès concurrents, Go 1.26.12) : 559 réussis, 7 ignorés, 0 échec. Pour la V17 : les paquets touchés, rejoués sous qemu ARMv7 : 371 réussis, 0 échec ; 13 suites QIARA Plus (341 contrôles) sur le vrai shell de la caméra émulé, sans échec ; construction du binaire deux fois avec la même somme SHA-256.
+- **Windows, V18** : les deux scripts ont été éprouvés par le simulateur sous Windows PowerShell 5.1 réel (32 scénarios sur 32, le 23/12/2026). La recherche des réseaux Wi-Fi a été essayée sur un vrai PC Windows 11.
+- **Contrôle du Wi-Fi, diagnostic, correction** : essayés sur une fausse carte SD seulement, dont une écriture en panne (la carte est remise dans son état de départ). Pas encore essayés sur une vraie carte, ni avec le journal réel d'une caméra qui n'a pas trouvé son Wi-Fi.
 - **Reste à confirmer sur du vrai matériel** : la reconnaissance du lecteur de carte par usbipd-win et WSL, macOS, et une première installation complète par un autre utilisateur.
 
 Retours bienvenus par les [issues](../../issues) du dépôt.
@@ -337,12 +453,15 @@ Retours bienvenus par les [issues](../../issues) du dépôt.
 - **HomeKit** : H.264 seulement.
 - **Mise à jour signée** : elle ne vérifie la vidéo qu'à cache ouvert, ne relance jamais alarme armée et ne protège pas une première installation à la main. Le Wi-Fi de la caméra peut décrocher plusieurs minutes pendant le téléchargement de 15 Mo (constaté une fois) : QIARA Plus le rétablit.
 - **Une seule caméra par Home Assistant** : OpenQiara donne des identifiants fixes à ses entités.
-- **Flux RTSP** : il n'a pas de mot de passe ; toute machine du réseau local peut le lire. Coupez-le dans l'interface web si vous ne vous en servez pas.
+- **Flux RTSP** : il n'a pas de mot de passe ; toute machine du réseau local peut le lire. Coupez-le dans l'interface web si vous ne vous en servez pas. Sans mot de passe sur la page, il est refusé hors de la maison ; avec un mot de passe sur la page, il ne l'est plus.
+- **Script de démarrage** : celui de la V19 n'a démarré aucune vraie caméra. Son remplacement automatique est coupé par défaut ; la mise à niveau SSH et la carte SD le posent.
+- **Ports de la caméra** : le script de démarrage ouvre le pare-feu de la caméra à toute adresse qui atteint la caméra : le réseau local, et Internet en IPv6 si la box ne filtre pas. Les services du constructeur sont compris. Gardez la caméra derrière votre box, sans redirection de port, avec le pare-feu IPv6 de la box activé.
+- **Vidéo relancée sans image** : dans ce cas rare, le redémarrage par QIARA Plus arrive plus tard qu'en V18 (vers 20 minutes de marche au lieu de 12).
 - **Adresse du courtier MQTT** : IPv4 ou nom, pas d'IPv6. Le TLS se règle ensuite dans l'interface web de la caméra.
 
 ## Licence et origine
 
 - Licence MIT, voir [LICENSE](LICENSE).
 - OpenQiara : © Caligone et contributeurs ([dépôt d'origine](https://github.com/Caligone/openqiara)). Merci à lui : sans son travail, rien de ceci n'existerait. Les améliorations lui sont proposées dans le [ticket #64](https://github.com/Caligone/openqiara/issues/64) et par des PR successives (première : [#72](https://github.com/Caligone/openqiara/pull/72)).
-- OpenQIARA Claude V18 et QIARA Plus v10 : © 2026 Vins069. Écrits avec Claude (Anthropic).
+- OpenQIARA Claude V19 et QIARA Plus v10 : © 2026 Vins069. Écrits avec Claude (Anthropic).
 - Projet indépendant, affilié ni à Qiara, ni à Cofidur, ni à Free.

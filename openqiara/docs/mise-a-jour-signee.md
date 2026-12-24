@@ -105,8 +105,10 @@ go build -o oqsign ./cmd/oqsign                 # ou le binaire d'oqsign livré 
 
 `keygen` n'affiche que la clé publique et son empreinte. À faire ensuite :
 
-1. **Sauvegarder** le fichier de clé privée hors ligne (clé USB chiffrée, gestionnaire de mots de passe). Perdue, plus
-   aucune version signée ne peut être publiée : il faudrait installer à la main une version portant une nouvelle clé.
+1. **Sauvegarder** le fichier de clé privée hors ligne (clé USB chiffrée, gestionnaire de mots de passe), **ailleurs
+   que sur le poste de signature**. Perdue, plus aucune version signée ne peut être publiée : il faudrait installer à
+   la main une version portant une nouvelle clé. Il n'y a qu'une clé : une clé de secours ne sert que si elle a été
+   gravée dans une version avant l'incident.
 2. Graver la clé **publique** : l'ajouter à `ProductionKeys` dans `internal/sigupdate/keys.go`, puis reconstruire.
    Avant de livrer une version : `SIGUPDATE_REQUIRE_PROD_KEY=1 go test ./internal/sigupdate` (échoue tant que la liste est vide).
 3. **Rotation** : graver l'ancienne et la nouvelle clé ensemble dans une version, signer cette version avec l'ancienne,
@@ -134,10 +136,51 @@ sh scripts/build-arm.sh v17 2026-11-20 openqiarad-claude-v17 17
    qu'une fois publiée, et la caméra ne doit jamais voir un manifeste sans son binaire. Une pré-version n'est pas « latest » :
    elle n'est pas proposée.
 5. Seule la **dernière** release compte : les manifestes d'un autre canal doivent être joints à la dernière release aussi.
+6. **Toute release publiée, sans exception, porte les trois fichiers** (`update.json`, `update.json.sig`, le binaire).
+   « latest » désigne la dernière release publiée, quelle qu'elle soit : une release sans ces fichiers (un paquet
+   Home Assistant seul, un outil) ferait lire un 404 à toutes les caméras, qui afficheraient « Dépôt injoignable ».
+   Pour publier autre chose : le faire en **pré-version**, qui n'est jamais « latest ».
+7. **Contrôle après publication** : relire les trois fichiers depuis l'adresse « latest » et les vérifier.
+
+   ```sh
+   B=https://github.com/<propriétaire>/<dépôt>/releases/latest/download
+   curl -sSLO $B/update.json && curl -sSLO $B/update.json.sig && curl -sSLO $B/openqiarad-claude-v19
+   ./oqsign verify -pub <clé publique> -manifest update.json -bin openqiarad-claude-v19
+   ```
+8. **Le binaire signé est celui du paquet** (`paquet/OpenQIARA-Claude-V19.zip`, fichier `camera/openqiarad-claude-v19`),
+   reconstruit depuis le commit publié. Un `seq` n'est jamais porté par deux binaires différents : après publication,
+   toute reconstruction qui change le binaire prend le `seq` suivant.
 
 Retirer une version défectueuse : **publier un `seq` supérieur** avec le binaire corrigé (ou la version précédente
 recompilée sous un nouveau `seq`). Supprimer une release n'efface rien sur les caméras qui l'ont déjà vue : un manifeste
 plus ancien que le plus récent déjà vu est refusé (anti-retour-arrière).
+
+## V19 : ce qui change
+
+- **Numéro 19, même clé.** La V19 est signée avec la clé déjà gravée dans les V17 et V18, sous le `seq` 19 (décision
+  du propriétaire, 24/12/2026). Aucun binaire portant le `seq` 19 n'a été publié avant elle : le numéro n'est donc pas
+  réutilisé. Le manifeste garde ses 7 champs (`channel`, `seq`, `version`, `issued_at`, `asset`, `sha256`, `size`) :
+  les V17 et V18 refusent tout champ qu'elles ne connaissent pas.
+- **État « Désactivée ».** Coupée, la mise à jour s'affiche « Désactivée » dans Home Assistant, quel que soit le
+  dernier résultat (avant : « À jour »). Tout changement de ses réglages par la page est noté au journal, avec
+  l'adresse d'où il vient.
+- **Horloge.** Tant que l'horloge n'est pas à l'heure, le résultat reste `echec-reseau` ; le message détaillé
+  (`status.message`, et la page) dit que l'horloge n'est pas à l'heure, avec la date que la caméra croit.
+- **Page.** L'onglet Configuration (« Avancé », « Mises à jour ») montre et règle la mise à jour signée. La page
+  n'interroge plus GitHub pour le dépôt d'origine.
+- **Script de démarrage.** La mise à jour signée ne remplace que le binaire. Le remplacement de `/data/boot.sh` par
+  celui de la version en service est un réglage, `boot_script`, **coupé par défaut**
+  (`config.DefaultBootScriptUpdate`). Raison : le script de la V19 n'a démarré aucune vraie caméra, et rien ne le
+  remettrait en arrière seul. Coupé, rien n'est écrit sur `/data`. Activé (`PUT /api/v1/update/signed` avec
+  `{"boot_script":true}`, ou la liste « Script de démarrage » de la page) : premier regard 15 minutes après le
+  lancement, puis toutes les 30 minutes ; il faut QIARA Plus, la version validée et 1 Mio libre sur `/data` ; seul un
+  script publié (V17, V18) est remplacé, après écriture à côté, relecture et `bash -n` ; l'ancien est gardé
+  (`/data/boot.sh.avant-v19`). Retour à la main : `cp /data/boot.sh.avant-v19 /data/boot.sh` ; il n'est alors plus
+  remplacé (témoin `/data/boot.sh.pose-v19` ; le supprimer autorise de nouveau le remplacement). Pour la V20 : ajouter
+  l'empreinte du `boot.sh` de la V19 publiée à `bootsh.Published`.
+- **Une version écartée l'est pour de bon sur cette caméra.** Un essai raté une fois, même pour une cause passagère
+  (Wi-Fi coupé pendant l'essai, vidéo absente 5 minutes), note la version en échec : elle n'est plus proposée à cette
+  caméra. Remède côté propriétaire : publier un `seq` supérieur. Côté utilisateur : mise à niveau par SSH.
 
 ## Première installation et activation
 
@@ -167,6 +210,11 @@ suivante, sans redémarrage.
 
 ## Ce que les caméras voient (Home Assistant et MQTT)
 
+Depuis la V19, deux entités s'ajoutent, publiées par le démon : « Page sans mot de passe » (problème quand aucun mot de
+passe n'est réglé sur la page) et « Script de démarrage » (où en est `/data/boot.sh`). Le paquet
+`home-assistant/packages/openqiara_claude_v19_alertes.yaml` notifie : mise à jour désactivée, aucune vérification
+depuis 3 jours, horloge pas à l'heure, page sans mot de passe.
+
 Quatre entités de diagnostic, **seulement une fois une clé gravée** : « Mise à jour signée » (dernier résultat : Désactivée,
 À jour, En attente, Installation en essai, Installée, Retour arrière, Signature refusée, Version refusée, Dépôt injoignable,
 Erreur), « Version signée en service » (`seq`), « Dernière version signée vue », « Dernière vérification ». Le détail
@@ -192,7 +240,7 @@ notifie l'essai, l'installation, le retour arrière et les refus.
   `scripts/build-arm.sh` avec zig 0.17.0) : la 1.26.1 a des failles connues dans `crypto/x509`, `crypto/tls` et
   `net/http` atteignables par ce client HTTPS (rapport `govulncheck`). Passer aux versions correctives suivantes de
   Go 1.26 quand elles paraissent.
-- Aucune installation de la V17 sur une vraie caméra n'a été faite par ce chantier : voir la note d'état.
+- État des essais sur caméra réelle : voir « État des essais » du README de la distribution.
 
 ## Dépannage
 

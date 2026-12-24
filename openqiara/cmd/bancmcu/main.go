@@ -1,6 +1,7 @@
 // bancmcu : faux microcontrôleur radio pour le banc d'essai (aucune caméra).
 // Répond à GET_INFO et envoie, sur ordre lu au clavier, les trames des capteurs :
-//   pir 1 | pir 0 | srn <octet pile> | muet (rapport MCU « injoignable » non envoyé)
+//
+//	pir 1 | pir 0 | srn <octet pile> | muet (rapport MCU « injoignable » non envoyé)
 package main
 
 import (

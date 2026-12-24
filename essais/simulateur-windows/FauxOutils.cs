@@ -1,4 +1,4 @@
-// FauxOutils.cs : faux wsl.exe et faux usbipd.exe du simulateur Windows d'OpenQIARA Claude V18.
+// FauxOutils.cs : faux wsl.exe et faux usbipd.exe du simulateur Windows d'OpenQIARA Claude V19.
 // Un seul programme, compile deux fois sous deux noms (Add-Type -OutputType ConsoleApplication, C# 5 :
 // le compilateur de .NET Framework 4 livre avec Windows). Il imite les reponses et les messages d'erreur des vrais
 // outils, tient leur etat dans un fichier, et journalise chaque appel (arguments, dossier courant) pour verification.
@@ -13,6 +13,8 @@
 //   SIM_CARTE     une | aucune | deux    disque(s) apparaissant dans WSL apres l'attachement
 //   SIM_OUTIL     code de sortie de preparer-carte-sd.sh / mettre-a-niveau.sh (defaut 0)
 //   SIM_SH        ok | ko        sh -c (copie de la cle)
+//   SIM_BASH      ok | ko        la distribution par defaut sait lancer bash (ko : celle de Docker Desktop)
+//   SIM_WSLPATH   ok | ko        wslpath traduit les chemins (ko : dossier sur un partage reseau, rien n'est rendu)
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -120,6 +122,7 @@ public static class FauxOutils
         if (c0 == "wslpath")
         {
             string p = cmd[cmd.Count - 1];
+            if (Env("SIM_WSLPATH", "ok") != "ok") { Erreur.WriteLine("wslpath: " + p + ": Invalid argument"); return 1; }
             Sortie.WriteLine(VersWsl(p));
             return 0;
         }
@@ -156,6 +159,7 @@ public static class FauxOutils
         if ((c0 == "bash" || c0 == "sh") && cmd.Count >= 3 && cmd[1] == "-c")
         {
             string s = cmd[2];
+            if (s == "true") return Env("SIM_BASH", "ok") == "ok" ? 0 : 127;   // controle « la distribution sait lancer bash »
             if (s.Contains("command -v debugfs")) return Env("SIM_E2FS", "ok") == "ok" ? 0 : 100;
             return ShellC(s);
         }

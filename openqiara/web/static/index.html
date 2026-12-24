@@ -319,8 +319,25 @@ a { color: var(--primary); }
             <option value="true">Activée</option>
           </select>
         </div>
-        <div style="color:var(--text-muted);font-size:12px;margin-top:-4px;margin-bottom:12px">
+        <div id="cfg-update-help" style="color:var(--text-muted);font-size:12px;margin-top:-4px;margin-bottom:12px">
           Installe la dernière version seule, uniquement alarme désarmée. Si elle ne démarre pas, l'ancienne revient.
+        </div>
+        <div id="cfg-update-state" style="display:none;font-size:12px;margin-top:-4px;margin-bottom:12px"></div>
+        <!-- V19 : remplacement de /data/boot.sh après une mise à jour signée ; montré seulement quand elle est disponible -->
+        <div id="cfg-bootscript" style="display:none">
+          <div class="form-group">
+            <label>Script de démarrage (boot.sh)</label>
+            <select id="cfg-bootscript-auto">
+              <option value="false">Laissé tel quel (conseillé)</option>
+              <option value="true">Mis à jour avec la version</option>
+            </select>
+          </div>
+          <div style="color:var(--text-muted);font-size:12px;margin-top:-4px;margin-bottom:12px">
+            Ce script lance la caméra à chaque allumage. Laissé tel quel, il n'est jamais modifié : cette version relance la vidéo elle-même si elle manque.
+            Mis à jour : il est remplacé par celui de la version en service une fois celle-ci validée (dans la demi-heure), et sert au démarrage suivant ;
+            l'ancien est gardé dans /data/boot.sh.avant-v19. Un script que vous avez modifié n'est jamais touché.
+          </div>
+          <div id="cfg-bootscript-state" style="display:none;font-size:12px;margin-top:-4px;margin-bottom:12px"></div>
         </div>
       </div>
 
@@ -820,7 +837,69 @@ async function loadConfig() {
     if (d.update) {
       document.getElementById('cfg-update-auto').value = d.update.auto ? 'true' : 'false';
     }
+    await loadSignedUpdate();
   } catch (e) { /* ignore */ }
+}
+
+// Mise à jour signée (OpenQIARA Claude) : quand elle est disponible, c'est elle que règle
+// « Installation automatique », et non celle du projet d'origine, refusée sur cette version.
+const SIGNED_RESULTS = {
+  'a-jour': 'À jour', 'attente': 'En attente (alarme, essai en cours, QIARA Plus ou vidéo)', 'echec-reseau': 'Dépôt injoignable',
+  'echec-signature': 'Signature refusée', 'refusee': 'Version refusée', 'installation': 'Installation en essai',
+  'installee': 'Installée', 'retour-arriere': 'Retour à la version précédente', 'erreur': 'Erreur', 'desactivee': 'Désactivée',
+};
+// V19 : où en est /data/boot.sh (boot_script_state de l'API)
+const BOOT_SCRIPT_STATES = {
+  'inconnu': 'pas encore regardé (premier contrôle 15 minutes après le lancement)',
+  'attente': 'en attente, la version en service n’est pas encore validée par QIARA Plus',
+  'a-jour': 'à jour (c’est celui de cette version)',
+  'personnel': 'script personnel ou remis à la main, jamais touché',
+  'disponible': 'un script plus récent existe, il n’est pas installé (réglage « laissé tel quel »)',
+  'remplace': 'remplacé, en service au prochain démarrage de la caméra',
+  'erreur': 'remplacement en échec (place sur /data ?), voir le journal de la caméra',
+};
+async function loadSignedUpdate() {
+  // null : réglage du projet d'origine ; false : état inconnu, rien n'est envoyé à l'enregistrement
+  window.signedUpdate = false;
+  document.getElementById('cfg-bootscript').style.display = 'none';
+  const sel = document.getElementById('cfg-update-auto'), help = document.getElementById('cfg-update-help');
+  if (loadSignedUpdate.help === undefined) loadSignedUpdate.help = help.textContent;
+  sel.disabled = true;
+  document.getElementById('cfg-update-state').style.display = 'none';
+  let u = null;
+  try {
+    const r = await fetch(V1 + '/update/signed');
+    if (r.ok) u = await r.json();
+  } catch (e) { /* état inconnu */ }
+  if (!u) {
+    help.textContent = 'État des mises à jour inconnu pour le moment (la caméra démarre peut-être) : rechargez la page dans une minute.';
+    return;
+  }
+  sel.disabled = false;
+  help.textContent = loadSignedUpdate.help;
+  if (!u.available) { window.signedUpdate = null; return; }
+  window.signedUpdate = {enabled: u.enabled};
+  document.getElementById('cfg-update-auto').value = u.enabled ? 'true' : 'false';
+  document.getElementById('cfg-update-help').textContent = 'Mises à jour signées d’OpenQIARA Claude, vérifiées toutes les '
+    + u.interval_hours + ' h et installées seules, uniquement alarme désarmée. Si la nouvelle version ne tient pas, l’ancienne revient.';
+  const st = u.status || {}, el = document.getElementById('cfg-update-state');
+  const parts = [];
+  if (u.enabled && st.result) parts.push('État : ' + (SIGNED_RESULTS[st.result] || st.result));
+  // V19 : le dépôt est « injoignable » parce que l'horloge de la caméra n'est pas à l'heure (elle démarre en 1970)
+  if (u.enabled && st.result === 'echec-reseau' && /horloge de la caméra/.test(st.message || '')) parts.push('horloge de la caméra pas à l’heure (elle se règle seule par le réseau)');
+  const d = st.last_check ? new Date(st.last_check) : null;
+  if (d && d.getFullYear() > 2000) parts.push('dernière vérification le ' + d.toLocaleString('fr-FR', {dateStyle: 'short', timeStyle: 'short'}));
+  el.textContent = parts.join(', ');
+  el.style.display = parts.length ? '' : 'none';
+  // Script de démarrage : seulement si le démon connaît le réglage (V19 et suivantes)
+  if (typeof u.boot_script === 'boolean') {
+    window.signedUpdate.bootScript = u.boot_script;
+    document.getElementById('cfg-bootscript-auto').value = u.boot_script ? 'true' : 'false';
+    const bs = document.getElementById('cfg-bootscript-state'), e = u.boot_script_state;
+    bs.textContent = e ? 'État du script : ' + (BOOT_SCRIPT_STATES[e] || e) : '';
+    bs.style.display = e ? '' : 'none';
+    document.getElementById('cfg-bootscript').style.display = '';
+  }
 }
 
 // Toggle Alarmo topics + timings blocs + sensor cards en fonction du
@@ -913,10 +992,23 @@ document.getElementById('cfg-save-all').addEventListener('click', async () => {
     body: JSON.stringify({enabled: webEnabled})
   }));
 
-  calls.push(fetch(V1 + '/config/update', {
-    method: 'PUT', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({auto: document.getElementById('cfg-update-auto').value === 'true'})
-  }));
+  const updateAuto = document.getElementById('cfg-update-auto').value === 'true';
+  if (window.signedUpdate) {
+    // seuls les réglages changés sont envoyés (un réglage jamais touché garde sa valeur d'origine)
+    const su = window.signedUpdate, change = {};
+    if (updateAuto !== su.enabled) change.enabled = updateAuto;
+    const bootAuto = document.getElementById('cfg-bootscript-auto').value === 'true';
+    if (su.bootScript !== undefined && bootAuto !== su.bootScript) change.boot_script = bootAuto;
+    if (Object.keys(change).length) calls.push(fetch(V1 + '/update/signed', {
+      method: 'PUT', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(change)
+    }).then(r => { if (r.ok) { if ('enabled' in change) su.enabled = updateAuto; if ('boot_script' in change) su.bootScript = bootAuto; } return r; }));
+  } else if (window.signedUpdate === null) {
+    calls.push(fetch(V1 + '/config/update', {
+      method: 'PUT', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({auto: updateAuto})
+    }));
+  }
 
   try {
     const results = await Promise.all(calls);

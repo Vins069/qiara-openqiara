@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -342,7 +343,7 @@ func (u *Updater) CheckOnce(ctx context.Context) string {
 	}
 	cancel()
 	if err != nil {
-		return u.note(ResNetwork, "lecture du manifeste impossible : "+err.Error(), true)
+		return u.note(ResNetwork, "lecture du manifeste impossible : "+clockNote(err, u.now())+err.Error(), true)
 	}
 	m, err := Verify(u.Keys, mb.Bytes(), sb.Bytes())
 	if errors.Is(err, ErrBadManifest) { // signature valide, contenu refusé : pas une « signature refusée »
@@ -527,6 +528,19 @@ func orDur(d, def time.Duration) time.Duration {
 }
 
 var errTooBig = errors.New("réponse plus grosse que la limite")
+
+// clockNote précise une erreur de lecture du dépôt quand elle tient à la date : le certificat du
+// dépôt n'est « pas encore valable » ou « expiré » pour l'horloge de la caméra. La caméra n'a pas
+// d'horloge matérielle : elle démarre en 1970 et reçoit l'heure du réseau. Le message seul change ;
+// la vérification, son résultat et sa reprise à la prochaine échéance sont les mêmes.
+func clockNote(err error, now time.Time) string {
+	var bad x509.CertificateInvalidError
+	if !errors.As(err, &bad) || bad.Reason != x509.Expired {
+		return ""
+	}
+	return fmt.Sprintf("horloge de la caméra pas à l'heure ? Elle indique le %s et le certificat du dépôt n'est pas valable à cette date ; la vérification reprendra d'elle-même. Détail : ",
+		now.UTC().Format("02/01/2006 à 15:04 UTC"))
+}
 
 // fetch lit une adresse en HTTPS dans w, au plus limit octets.
 func (u *Updater) fetch(ctx context.Context, rawURL string, limit int64, w io.Writer) error {

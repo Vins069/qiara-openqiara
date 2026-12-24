@@ -147,7 +147,26 @@ EOF
 # fichier_installation sortie : choix lus par installer.sh sur la camera.
 fichier_installation() {
   printf '%s\n' "# Choix de l'installation (fabrique par l'outil d'installation, lu par installer.sh)" \
-    "QIARA_PLUS=$QIARA_PLUS" "SERVICES_CLOUD=$SERVICES_CLOUD" "SSH_SECOURS_PORT=$SSH_SECOURS" > "$1"
+    "QIARA_PLUS=$QIARA_PLUS" "SERVICES_CLOUD=$SERVICES_CLOUD" "SSH_SECOURS_PORT=$SSH_SECOURS" \
+    "MENAGE_720P=${MENAGE_720P:-non}" > "$1"
+}
+
+# menage_demander occupation [maintenant] : propose d'effacer les anciens enregistrements de l'application Qiara
+# (/media/720p), que plus rien n'efface depuis l'arret de ce service. Pose MENAGE_720P ; l'effacement est fait par la
+# camera (installer.sh), ou tout de suite par l'outil quand la place manque pour deposer le paquet (« maintenant »).
+# Jamais sans un « o » explicite : ni avec --oui, ni en essai a blanc.
+menage_demander() {
+  local r=""
+  MENAGE_720P=non
+  info "anciens enregistrements de l'application Qiara sur la carte (/media/720p) : $1"
+  if [ "$OUI" = 1 ] || [ "$ESSAI" = 1 ]; then info "ils sont gardes (relancer sans --oui pour pouvoir les effacer)"; return 0; fi
+  printf 'Les effacer DEFINITIVEMENT pour liberer la carte ? [o/N] '; read -r r || r=""
+  case "$r" in
+    [oOyY]*) MENAGE_720P=oui
+      if [ "${2:-}" = maintenant ]; then ok "accord note : ils sont effaces tout de suite, avant le depot du paquet"
+      else ok "ils seront effaces par la camera pendant l'installation"; fi;;
+    *) info "ils sont gardes";;
+  esac
 }
 
 # BLOC_POST_BOOT : bloc ajoute a /data/post_boot.sh, qui lance installer.sh tant qu'une etape reste a faire.
@@ -159,8 +178,67 @@ bloc_post_boot() {
     "$BLOC_FIN"
 }
 
+# script_etape4 : le script joue SUR la camera a l'etape 4 de la mise a niveau par SSH (boot.sh et post_boot.sh), par
+# le shell de la camera (BusyBox ash). Regles (audit E2-05, essais/scripts-camera/cas/e2-05-etape-4.sh) :
+#   - chaque etape est controlee par un « if » : sous « set -e », un cp en echec au milieu d'une liste && n'arrete PAS
+#     le script, qui annoncait alors « boot.sh remplace » sur une carte pleine ;
+#   - toute copie est ecrite a cote, relue (cmp), puis renommee : une copie vide ou tronquee ne passe jamais pour une
+#     sauvegarde, et boot.sh est a tout instant l'ancien ou le nouveau, entier ;
+#   - le script en service est garde a chaque remplacement (/data/boot.sh.precedent), meme modifie par l'utilisateur ;
+#   - le nouveau boot.sh est lu sans erreur par /bin/bash (son shell) avant de prendre la place de l'ancien.
+# Codes de sortie : 4 = boot.sh non remplace, 3 = post_boot.sh non modifie ; dans les deux cas l'ancien reste en service.
+script_etape4() { cat <<'ETAPE4'
+set -e
+garder() { # garder <fichier> <copie>
+  rm -f "$2.tmp"
+  if cp -p "$1" "$2.tmp" && cmp -s "$1" "$2.tmp" && mv -f "$2.tmp" "$2"; then return 0; fi
+  rm -f "$2.tmp"; return 1
+}
+rm -f /data/boot.sh.oqc.tmp /data/post_boot.sh.oqc.tmp /data/boot.sh.avant-v16.tmp /data/boot.sh.precedent.tmp /data/post_boot.sh.avant-v16.tmp
+if ! cmp -s /media/oqc/boot.sh /data/boot.sh; then
+  if [ ! -s /data/boot.sh.avant-v16 ] && ! garder /data/boot.sh /data/boot.sh.avant-v16; then
+    echo "ECHEC copie de securite de boot.sh impossible (place sur /data ?) : rien n a ete change"; exit 4
+  fi
+  if ! garder /data/boot.sh /data/boot.sh.precedent; then
+    echo "ECHEC copie du boot.sh en service impossible (place sur /data ?) : rien n a ete change"; exit 4
+  fi
+  if cp /media/oqc/boot.sh /data/boot.sh.oqc.tmp && chmod 755 /data/boot.sh.oqc.tmp && cmp -s /media/oqc/boot.sh /data/boot.sh.oqc.tmp \
+     && /bin/bash -n /data/boot.sh.oqc.tmp 2>/dev/null && sync && mv -f /data/boot.sh.oqc.tmp /data/boot.sh; then
+    sync; echo "boot.sh remplace (le script precedent est garde : /data/boot.sh.precedent)"
+  else
+    rm -f /data/boot.sh.oqc.tmp
+    echo "ECHEC boot.sh non remplace (place sur /data, ou script refuse par le shell de la camera) : l ancien reste en service"; exit 4
+  fi
+fi
+if [ ! -f /data/post_boot.sh ]; then
+  if ! echo "# /data/post_boot.sh : reglages locaux, execute par boot.sh a la fin du demarrage." > /data/post_boot.sh; then
+    echo "ECHEC post_boot.sh impossible a creer (place sur /data ?)"; exit 3
+  fi
+fi
+# un bloc d une version precedente (« openqiara-claude-v15 ») fait la meme chose : il est garde tel quel
+if ! grep -q ">>> openqiara-claude" /data/post_boot.sh; then
+  if ! garder /data/post_boot.sh /data/post_boot.sh.avant-v16; then
+    echo "ECHEC copie de securite de post_boot.sh impossible (place sur /data ?) : il n a pas ete modifie"; exit 3
+  fi
+  # bloc place en tete (apres une eventuelle ligne #!) : un « exit » plus bas dans le fichier ne l empeche pas de s executer
+  if { if head -n 1 /data/post_boot.sh | grep -q "^#!"; then head -n 1 /data/post_boot.sh; cat /media/oqc/post_boot-bloc.txt; echo; tail -n +2 /data/post_boot.sh
+       else cat /media/oqc/post_boot-bloc.txt; echo; cat /data/post_boot.sh; fi; } > /data/post_boot.sh.oqc.tmp 2>/dev/null; then ecrit=1; else ecrit=0; fi
+  # entier (carte pleine : fichier tronque, que « sh -n » peut accepter) : la taille attendue est celle du bloc, plus une ligne vide, plus l ancien fichier
+  a=$(wc -c < /data/post_boot.sh); b=$(wc -c < /media/oqc/post_boot-bloc.txt); n=$(wc -c < /data/post_boot.sh.oqc.tmp)
+  if [ "$ecrit" != 1 ] || [ $((n)) -ne $((a + b + 1)) ] || ! sh -n /data/post_boot.sh.oqc.tmp 2>/dev/null; then
+    rm -f /data/post_boot.sh.oqc.tmp; echo "ECHEC post_boot.sh modifie incomplet ou invalide (place sur /data ?) : il n a pas ete modifie"; exit 3
+  fi
+  if mv -f /data/post_boot.sh.oqc.tmp /data/post_boot.sh; then
+    sync; echo "bloc place en tete de post_boot.sh (copie /data/post_boot.sh.avant-v16)"
+  else
+    rm -f /data/post_boot.sh.oqc.tmp; echo "ECHEC post_boot.sh non modifie"; exit 3
+  fi
+fi
+ETAPE4
+}
+
 # paquet_verifier dossier : les fichiers de la camera sont presents et conformes a SHA256SUMS.
-PAQUET_FICHIERS="openqiarad-claude-v18 openqiarad-claude-v18-compact boot.sh qp-setup.sh installer.sh services-cloud.sh reglage.sh"
+PAQUET_FICHIERS="openqiarad-claude-v19 openqiarad-claude-v19-compact boot.sh qp-setup.sh installer.sh services-cloud.sh reglage.sh"
 paquet_verifier() {
   local d=$1 f w n
   [ -f "$d/SHA256SUMS" ] || err "paquet incomplet : $d/SHA256SUMS absent"

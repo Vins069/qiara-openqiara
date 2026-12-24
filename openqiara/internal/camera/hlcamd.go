@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -33,6 +34,37 @@ type HlcamdResumer struct {
 
 	// closed is the privacy shutter: closed, the streams stay paused.
 	closed atomic.Bool
+
+	// bus: one order at a time, and the shutter read under the same lock, so
+	// that the last order hlcamd gets is always the one of the last move.
+	bus sync.Mutex
+	run func(ctx context.Context, method string) ([]byte, error) // tests
+}
+
+// busTimeout bounds one fbxbusctl call: hlcamd dying in the middle of one
+// must not hold the pipeline.
+const busTimeout = 8 * time.Second
+
+// order sends method to hlcamd, unless the shutter is no longer in the
+// position (open) the order is for. sent is then false.
+func (r *HlcamdResumer) order(ctx context.Context, method string, open bool) (out []byte, sent bool, err error) {
+	r.bus.Lock()
+	defer r.bus.Unlock()
+	if r.closed.Load() == open {
+		return nil, false, nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, busTimeout)
+	defer cancel()
+	if r.run != nil {
+		out, err = r.run(cctx, method)
+	} else {
+		cmd := exec.CommandContext(cctx, "fbxbusctl", "call", "hlcamd", method)
+		// Un enfant de fbxbusctl qui garderait sa sortie ouverte retiendrait
+		// CombinedOutput, et le verrou des ordres, bien après busTimeout.
+		cmd.WaitDelay = 2 * time.Second
+		out, err = cmd.CombinedOutput()
+	}
+	return out, true, err
 }
 
 // NewHlcamdResumer returns a resumer judging the stream by lastFrame.
@@ -99,8 +131,11 @@ func (r *HlcamdResumer) callResume(ctx context.Context, reason string) bool {
 	defer r.inflight.Store(false)
 	r.lastCall.Store(now)
 
-	cmd := exec.CommandContext(ctx, "fbxbusctl", "call", "hlcamd", "resume_streams")
-	if err := cmd.Run(); err != nil {
+	_, sent, err := r.order(ctx, "resume_streams", true)
+	if !sent {
+		return false // the shutter closed meanwhile
+	}
+	if err != nil {
 		r.log.Warn("hlcamd resume_streams failed", "reason", reason, "error", err)
 		return true
 	}
@@ -120,7 +155,10 @@ func (r *HlcamdResumer) Shutter(ctx context.Context, open bool) {
 		method = "pause_streams"
 	}
 	for try := 1; ; try++ {
-		out, err := exec.CommandContext(ctx, "fbxbusctl", "call", "hlcamd", method).CombinedOutput()
+		out, sent, err := r.order(ctx, method, open)
+		if !sent {
+			return // the shutter moved again since: that call decides
+		}
 		if err == nil {
 			r.log.Info("hlcamd "+method+" issued", "reason", "shutter")
 			return

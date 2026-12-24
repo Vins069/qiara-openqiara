@@ -118,8 +118,11 @@ carte_diagnostic() {
       msg "RESULTAT : la camera n'a laisse aucun journal depuis la preparation de la carte."
       msg "  Elle n'a pas demarre sur cette carte : carte mal enfoncee, alimentation, ou camera debranchee trop tot."
     elif grep -q '^FAIL: ssv0' "$log"; then
-      msg "RESULTAT : la puce Wi-Fi de la camera n'a pas demarre. Le nom et le mot de passe ne sont pas en cause."
+      # le journal de boot.sh n'attend la puce qu'une minute (audit E2-14) : le message le dit, pour ne pas conclure trop vite
+      msg "RESULTAT : la puce Wi-Fi de la camera n'avait pas demarre pendant la premiere minute apres l'allumage (le journal"
+      msg "  n'observe que cette premiere minute). Le nom et le mot de passe ne sont pas en cause."
       msg "  Debrancher la camera 30 s, la rebrancher, attendre 3 min, puis refaire ce diagnostic."
+      msg "  Si la camera repond pourtant sur le reseau, la puce a demarre plus tard : il n'y a rien a corriger."
     else
       ip=$(sed -n '/^--- final state/,$ s/^ *inet \([0-9.]*\).*/\1/p' "$log" | head -1)
       case "$ip" in 169.254.*) ip="";; esac
@@ -130,7 +133,8 @@ carte_diagnostic() {
         msg "RESULTAT : journal incomplet, la camera a ete debranchee trop tot."
         msg "  La laisser branchee au moins 3 min, puis refaire ce diagnostic."
       else
-        msg "RESULTAT : la camera a cherche le Wi-Fi sans obtenir d'adresse. Causes, de la plus courante a la plus rare :"
+        msg "RESULTAT : la camera a cherche le Wi-Fi sans obtenir d'adresse pendant les deux premieres minutes (le journal"
+        msg "  ne regarde pas au-dela). Causes, de la plus courante a la plus rare :"
         msg "  1. nom du Wi-Fi inexact (majuscules, espaces, tirets) ;"
         msg "  2. mot de passe inexact ;"
         msg "  3. reseau en 5 GHz seulement, ou en WPA3 seulement (choisir WPA2 sur la box) ;"

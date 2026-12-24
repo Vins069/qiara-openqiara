@@ -187,6 +187,29 @@ type SignedUpdateConfig struct {
 	Channel string `json:"channel,omitempty"`
 	// IntervalHours : entre deux vérifications, de 6 à 168 ; 0 = 12 h.
 	IntervalHours int `json:"interval_hours,omitempty"`
+	// BootScript : remplacement automatique de /data/boot.sh par celui de la version en service, une
+	// fois celle-ci validée par QIARA Plus (internal/bootsh). Absent (nil) : DefaultBootScriptUpdate ;
+	// un choix fait par la page est écrit, activé comme coupé. Lire BootScriptEnabled.
+	BootScript *bool `json:"boot_script,omitempty"`
+}
+
+// DefaultBootScriptUpdate : valeur du réglage boot_script tant que le propriétaire n'a rien choisi.
+// V19 : coupé. Le script de démarrage de la V19 n'a encore démarré aucune vraie caméra et rien ne le
+// remet en arrière seul (audit E2-03) : il ne s'installe que sur demande (ce réglage, ou la mise à
+// niveau par SSH). Le gardien de hlcamd couvre ce qui manque aux anciens scripts. Pour l'activer par
+// défaut dans une version suivante : passer cette constante à true, et rien d'autre.
+const DefaultBootScriptUpdate = false
+
+// BootScriptEnabled : le choix écrit, sinon DefaultBootScriptUpdate.
+func (c SignedUpdateConfig) BootScriptEnabled() bool {
+	return bootScriptChoice(c.BootScript, DefaultBootScriptUpdate)
+}
+
+func bootScriptChoice(choix *bool, defaut bool) bool {
+	if choix == nil {
+		return defaut
+	}
+	return *choix
 }
 
 // DefaultSignedUpdateRepo : dépôt de la distribution OpenQIARA Claude, d'où viennent les versions signées.

@@ -40,7 +40,10 @@ touch /data/bridge
     for i in $(seq 1 30); do
         STATE=$(cat /sys/class/net/ssv0/operstate 2>/dev/null)
         IP4=$(ip -4 addr show ssv0 2>/dev/null | awk '/inet /{print $2; exit}')
-        if [ "$STATE" = "up" ] && [ -n "$IP4" ]; then
+        # operstate stays "unknown" on this driver, even connected: the
+        # address alone tells (V19).
+        case "$IP4" in 169.254.*) IP4="";; esac # not one from the router
+        if [ -n "$IP4" ]; then
             echo "[+${i}x2s] associated, ip=$IP4 state=$STATE"
             break
         fi

@@ -1426,6 +1426,7 @@
                       "channel": "stable",
                       "interval_hours": 12,
                       "available": false,
+                      "boot_script": false,
                       "status": {
                         "active": false,
                         "keys": 0,
@@ -3280,6 +3281,7 @@
           "channel",
           "interval_hours",
           "available",
+          "boot_script",
           "status"
         ],
         "properties": {
@@ -3308,6 +3310,24 @@
             "type": "boolean",
             "description": "Au moins une clé de publication est gravée dans le binaire ET QIARA Plus est installé."
           },
+          "boot_script": {
+            "type": "boolean",
+            "default": false,
+            "description": "V19. Remplacement automatique de `/data/boot.sh` par celui de la version en service, une fois celle-ci validée par QIARA Plus. Coupé d'origine : rien n'est alors écrit sur `/data` pour `boot.sh`."
+          },
+          "boot_script_state": {
+            "type": "string",
+            "description": "V19. Où en est `/data/boot.sh` au dernier regard : `inconnu` (pas encore regardé), `attente` (version pas encore validée), `a-jour`, `personnel` (script modifié, remis à la main ou absent : jamais touché), `disponible` (un script plus récent existe, réglage coupé), `remplace` (en service au prochain démarrage), `erreur`.",
+            "enum": [
+              "inconnu",
+              "attente",
+              "a-jour",
+              "personnel",
+              "disponible",
+              "remplace",
+              "erreur"
+            ]
+          },
           "status": {
             "$ref": "#/components/schemas/SignedUpdateStatus"
           }
@@ -3335,6 +3355,10 @@
             "description": "0 (12 h) ou de 6 à 168.",
             "minimum": 0,
             "maximum": 168
+          },
+          "boot_script": {
+            "type": "boolean",
+            "description": "V19. Active ou coupe le remplacement automatique de `/data/boot.sh` ; pris en compte au regard suivant de la tâche de fond (30 minutes au plus)."
           }
         }
       },

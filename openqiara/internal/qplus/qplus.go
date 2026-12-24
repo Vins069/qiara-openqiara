@@ -62,6 +62,27 @@ func (p Paths) Installed() bool {
 	return err == nil
 }
 
+// Validated tells whether the version in service is there for good: Qiara
+// Plus installed, no trial under way, running from the slot good, or from
+// new once it was promoted (active is then good; running_slot says new until
+// the next start).
+func (p Paths) Validated() bool {
+	if !p.Installed() {
+		return false
+	}
+	switch readLine(filepath.Join(p.State, "running_slot")) {
+	case "good":
+	case "new":
+		if readLine(filepath.Join(p.State, "active")) != "good" {
+			return false
+		}
+	default:
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(p.State, "trial"))
+	return errors.Is(err, os.ErrNotExist)
+}
+
 // Health is one health record.
 type Health struct {
 	OK   bool   // the gateway, the alarm and the radio answer (hlcamd is not part of it: the guard watches it)

@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -68,6 +69,10 @@ type Config struct {
 	// parameter sets when video.codec is changed (and openqiarad
 	// restarted) back and forth.
 	ParamsFileH265 string
+	// Accept, s'il est réglé, dit pour chaque connexion si son adresse distante
+	// est servie ; sinon elle est fermée dès l'acceptation (accept.go). Nil :
+	// toute adresse est servie, comme avant.
+	Accept func(remote net.Addr) bool
 }
 
 // The microphone as RTSP serves it: AAC-LC 16 kHz mono, one 64 ms access
@@ -242,6 +247,9 @@ func (s *Server) Start(ctx context.Context) error {
 		// images abîmées puis figées jusqu'à l'image clé suivante (Claude, 25/10/2026). 2048 paquets
 		// absorbent ~5 s de creux ; mémoire utilisée seulement pendant un creux (~3 Mo au pire).
 		WriteQueueSize: writeQueueSize,
+	}
+	if s.cfg.Accept != nil {
+		s.rsrv.Listen = listenAccept(s.cfg.Accept, s.log)
 	}
 	if err := s.rsrv.Start(); err != nil {
 		return fmt.Errorf("rtsp listen %s: %w", s.cfg.Listen, err)

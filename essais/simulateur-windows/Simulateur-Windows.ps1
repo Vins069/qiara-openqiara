@@ -1,7 +1,7 @@
-﻿# Simulateur-Windows.ps1 : simulateur des scripts Windows de la distribution OpenQIARA Claude V18
+﻿# Simulateur-Windows.ps1 : simulateur des scripts Windows de la distribution OpenQIARA Claude V19
 # (Preparer-carte-SD.ps1 et Mettre-a-niveau.ps1), sur un PC Windows SANS WSL, sans usbipd-win, sans lecteur de carte.
 #
-# Principe : le paquet livre (OpenQIARA-Claude-V18.zip) est decompresse comme le ferait l'utilisateur ; les deux vrais
+# Principe : le paquet livre (OpenQIARA-Claude-V19.zip) est decompresse comme le ferait l'utilisateur ; les deux vrais
 # scripts sont lances par Windows PowerShell 5.1, chacun dans un processus neuf, sur une suite de scenarios. Ils trouvent
 # en tete du PATH un faux wsl.exe et un faux usbipd.exe (FauxOutils.cs, compiles ici, sans installation) qui repondent
 # comme les vrais et notent chaque appel. Le simulateur verifie ensuite, scenario par scenario : messages, code de
@@ -12,9 +12,9 @@
 # Usage : powershell -ExecutionPolicy Bypass -File Simulateur-Windows.ps1 [-Paquet <zip>] [-Travail <dossier>]
 # Resultat : <Travail>\rapport.txt (et captures par scenario : appels, configuration et commande transmises a WSL).
 param(
-  # par defaut : le zip a cote du dossier du simulateur, sinon celui du depot (paquet\OpenQIARA-Claude-V18.zip)
-  [string]$Paquet = $(foreach ($c in (Join-Path (Split-Path $PSScriptRoot -Parent) 'OpenQIARA-Claude-V18.zip'),
-                                     (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'paquet\OpenQIARA-Claude-V18.zip')) {
+  # par defaut : le zip a cote du dossier du simulateur, sinon celui du depot (paquet\OpenQIARA-Claude-V19.zip)
+  [string]$Paquet = $(foreach ($c in (Join-Path (Split-Path $PSScriptRoot -Parent) 'OpenQIARA-Claude-V19.zip'),
+                                     (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'paquet\OpenQIARA-Claude-V19.zip')) {
                         if (Test-Path -LiteralPath $c) { $c; break } }),
   [string]$Travail = (Join-Path $PSScriptRoot ('travail-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))),
   # compte sans droits d'administrateur : retire le controle « administrateur » des copies d'essai (les outils sont factices)
@@ -25,7 +25,7 @@ $utf8 = New-Object Text.UTF8Encoding($false)
 $rapport = New-Object System.Collections.Generic.List[string]
 function Ecrire($t) { $rapport.Add($t); Write-Output $t }   # (pas « R » : alias de Invoke-History)
 
-Ecrire "Simulateur Windows OpenQIARA Claude V18 - $(Get-Date -Format s) - PowerShell $($PSVersionTable.PSVersion) - $([Environment]::OSVersion.VersionString)"
+Ecrire "Simulateur Windows OpenQIARA Claude V19 - $(Get-Date -Format s) - PowerShell $($PSVersionTable.PSVersion) - $([Environment]::OSVersion.VersionString)"
 if (-not $Paquet -or -not (Test-Path -LiteralPath $Paquet)) { throw "paquet introuvable (indiquer -Paquet <zip>) : $Paquet" }
 Ecrire "paquet : $Paquet (sha256 $((Get-FileHash -LiteralPath $Paquet -Algorithm SHA256).Hash.Substring(0, 16).ToLower()))"
 New-Item -ItemType Directory -Force -Path $Travail | Out-Null
@@ -43,7 +43,7 @@ Ecrire "faux outils compiles : $faux (wsl.exe, usbipd.exe)"
 function Deballer($dest) {
   New-Item -ItemType Directory -Force -Path $dest | Out-Null
   Expand-Archive -LiteralPath $Paquet -DestinationPath $dest -Force
-  $dossier = Join-Path $dest 'OpenQIARA-Claude-V18'
+  $dossier = Join-Path $dest 'OpenQIARA-Claude-V19'
   if ($SansAdministrateur) {
     $f = Join-Path $dossier 'Preparer-carte-SD.ps1'; $t = [IO.File]::ReadAllText($f)
     if (-not $t.Contains('if (-not $admin) {')) { throw 'controle administrateur introuvable dans Preparer-carte-SD.ps1' }
@@ -111,6 +111,8 @@ $scenarios = @(
   @{ Nom = 'P22-corriger-wifi-sans-cle'; Script = $P; Args = "BusId=2-3;CorrigerWifi;Configuration=$confSansCle"; Attendu = @('succes', 'sequence-carte', 'arg:--wifi-seul', 'arg:--configuration') }
   @{ Nom = 'P23-deux-modes-refuses'; Script = $P; Args = "BusId=2-3;CorrigerWifi;Diagnostic;Configuration=$conf"; Attendu = @('echec:pas les deux', 'sans:usbipd') }
   @{ Nom = 'P24-diagnostic-en-echec'; Script = $P; Args = "BusId=2-3;Diagnostic"; Env = @{ SIM_OUTIL = '1' }; Attendu = @('echec:le diagnostic de la carte a echoue', 'avec:usbipd detach', 'avec:usbipd unbind', 'veille-arretee') }
+  @{ Nom = 'P25-distribution-sans-bash'; Script = $P; Args = "BusId=2-3;Configuration=$conf"; Env = @{ SIM_BASH = 'ko' }; Attendu = @('echec:Docker Desktop', 'sans:usbipd bind', 'sans:OUTIL') }
+  @{ Nom = 'P26-chemin-illisible-par-wsl'; Script = $P; Args = "BusId=2-3;Configuration=$conf"; Env = @{ SIM_WSLPATH = 'ko' }; Attendu = @('echec:WSL ne sait pas lire ce chemin', 'sans:usbipd bind', 'sans:OUTIL', 'temp-efface') }
   @{ Nom = 'M01-nominal'; Script = $M; Args = "Configuration=$conf;Camera=192.168.1.50"; Attendu = @('succes-m', 'outil:mettre-a-niveau.sh', 'arg:--camera 192.168.1.50', 'cle-interne', 'avec:mkdir -p -m 700 /root/.oqc-cle-', 'avec:chmod 600 /root/.oqc-cle-', 'avec:rm -rf /root/.oqc-cle-', 'pas-alerte', 'cd-ok') }
   @{ Nom = 'M02-essai'; Script = $M; Args = "Configuration=$conf;Essai"; Attendu = @('succes-m', 'arg:--essai') }
   @{ Nom = 'M03-cle-privee-absente'; Script = $M; Args = "Configuration=$conf"; Profil = $profilSansPrivee; Attendu = @('echec:cle privee introuvable', 'sans:OUTIL') }
@@ -118,6 +120,9 @@ $scenarios = @(
   @{ Nom = 'M05-mise-a-niveau-en-echec'; Script = $M; Args = "Configuration=$conf"; Env = @{ SIM_OUTIL = '1' }; Attendu = @('echec:n''a pas abouti', 'avec:rm -rf /root/.oqc-cle-') }
   @{ Nom = 'M06-profil-accent-apostrophe'; Script = $M; Args = "Configuration=$conf"; Profil = $profilAccent; Attendu = @('succes-m', 'outil:mettre-a-niveau.sh', 'pas-alerte') }
   @{ Nom = 'M08-paquet-dossier-accent-apostrophe'; Script = $M; Args = "Configuration=$conf"; Paquet = $pkgAccent; Attendu = @('succes-m', 'cd-ok', 'pas-alerte') }
+  @{ Nom = 'M09-distribution-sans-bash'; Script = $M; Args = "Configuration=$conf"; Env = @{ SIM_BASH = 'ko' }; Attendu = @('echec:Docker Desktop', 'sans:OUTIL', 'sans:mkdir') }
+  @{ Nom = 'M10-chemin-illisible-par-wsl'; Script = $M; Args = "Configuration=$conf"; Env = @{ SIM_WSLPATH = 'ko' }; Attendu = @('echec:WSL ne sait pas lire ce chemin', 'sans:OUTIL', 'sans:mkdir') }
+  @{ Nom = 'M11-alarme-armee'; Script = $M; Args = "Configuration=$conf;AlarmeArmee"; Attendu = @('succes-m', 'arg:--alarme-armee') }
   @{ Nom = 'M07-sans-distribution'; Script = $M; Args = "Configuration=$conf"; Env = @{ SIM_LXSS = '0' }; Attendu = @('echec:WSL ou sa distribution absent', 'sans:wsl ') }
 )
 
@@ -131,7 +136,7 @@ foreach ($s in $scenarios) {
   $pk = if ($s.Paquet) { $s.Paquet } else { $pkg }
   $usb0 = if ($s.Usb) { $s.Usb } else { 'Not shared' }
   [IO.File]::WriteAllLines((Join-Path $d 'etat-usb.txt'), @('1-4=Not shared', "2-3=$usb0"))
-  foreach ($k in 'SIM_NOYAU', 'SIM_E2FS', 'SIM_ATTACH', 'SIM_BIND', 'SIM_CARTE', 'SIM_OUTIL', 'SIM_SH', 'SIM_REPONSE') { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
+  foreach ($k in 'SIM_NOYAU', 'SIM_E2FS', 'SIM_ATTACH', 'SIM_BIND', 'SIM_CARTE', 'SIM_OUTIL', 'SIM_SH', 'SIM_REPONSE', 'SIM_BASH', 'SIM_WSLPATH') { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
   $env:SIM_LXSS = '1'
   if ($s.Env) { foreach ($k in $s.Env.Keys) { Set-Item "Env:$k" $s.Env[$k] } }
   $env:SIM_DOSSIER = $d; $env:SIM_FAUX = $faux

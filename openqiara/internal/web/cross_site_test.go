@@ -29,6 +29,7 @@ func browse(t *testing.T, password, method, host, origin string) *httptest.Respo
 	}
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Host = host
+	req.RemoteAddr = "192.168.1.50:40000" // un appareil du réseau local (V19 : sans mot de passe, eux seuls sont servis)
 	if origin != "" {
 		req.Header.Set("Origin", origin)
 	}
