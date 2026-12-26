@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# preparer-carte-sd.sh : prepare hors ligne la carte microSD d'une camera Qiara pour OpenQIARA Claude V19 et QIARA Plus v10.
+# preparer-carte-sd.sh : prepare hors ligne la carte microSD d'une camera Qiara pour OpenQIARA Claude V20 et QIARA Plus v10.
 # Fonctionne sous Linux, sous macOS (e2fsprogs de Homebrew) et sous Windows dans WSL (voir Preparer-carte-SD.ps1).
 #
 #   sudo ./preparer-carte-sd.sh --disque sdb  [--configuration configuration.txt] [--oui]
@@ -16,11 +16,11 @@
 # Ce qui est ecrit (rien d'autre n'est touche) :
 #   p1 (systeme)  /etc/init.d/rcS.real : lancement de /data/boot.sh au demarrage, journal ext4 garde sur /data
 #                 (memes correctifs que l'outil d'origine du projet OpenQiara) ;
-#   p2 (/data)    reformatee, puis : OpenQIARA Claude V19 (version compacte), boot.sh, Wi-Fi, cle SSH, configuration,
+#   p2 (/data)    reformatee, puis : OpenQIARA Claude V20 (version compacte), boot.sh, Wi-Fi, cle SSH, configuration,
 #                 reglages par defaut, post_boot.sh ; l'appairage radio d'origine (fbxhome.xml*) et les fichiers du
 #                 constructeur (iv_license, passphrase, video.key, ssl/, hlcamd-parameters.json, firmwares/) sont recopies ;
 #   p3 (/media)   dossier /media/oqc : de quoi terminer l'installation au premier demarrage (installer.sh, QIARA Plus,
-#                 version complete d'OpenQIARA Claude V19). Le reste de /media n'est pas touche.
+#                 version complete d'OpenQIARA Claude V20). Le reste de /media n'est pas touche.
 # Avant toute ecriture, une sauvegarde est faite dans ./sauvegarde-carte-<date>/ : image complete de /data et rcS.real.
 set -euo pipefail
 ICI="$(cd "$(dirname "$0")" && pwd)"
@@ -30,16 +30,16 @@ ICI="$(cd "$(dirname "$0")" && pwd)"
 DISQUE=""; IMAGE=""; CONF="$ICI/configuration.txt"; PAQUET="$ICI/camera"; OUI=0; ESSAI=0; REMPLACER=0; MODE=carte; RESEAUX=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --disque) DISQUE=$2; shift 2;;
-    --image) IMAGE=$2; shift 2;;
-    --configuration) CONF=$2; shift 2;;
-    --paquet) PAQUET=$2; shift 2;;
+    --disque) option_valeur "$1" $# "${2:-}"; DISQUE=$2; shift 2;;
+    --image) option_valeur "$1" $# "${2:-}"; IMAGE=$2; shift 2;;
+    --configuration) option_valeur "$1" $# "${2:-}"; CONF=$2; shift 2;;
+    --paquet) option_valeur "$1" $# "${2:-}"; PAQUET=$2; shift 2;;
     --oui) OUI=1; shift;;
     --essai) ESSAI=1; shift;;
     --remplacer) REMPLACER=1; shift;;
     --diagnostic) MODE=diagnostic; shift;;
     --wifi-seul) MODE=wifi; shift;;
-    --reseaux) RESEAUX=$2; shift 2;;
+    --reseaux) option_valeur "$1" $# "${2:-}"; RESEAUX=$2; shift 2;;
     -h|--aide) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
     *) err "option inconnue : $1 (voir --aide)";;
   esac
@@ -61,9 +61,9 @@ existe() { "$DEBUGFS" -R "stat $2" "$1" 2>/dev/null | grep -q '^Inode:'; }   # d
 [ -n "$DEBUGFS" ] && [ -n "$MKE2FS" ] && [ -n "$E2FSCK" ] && [ -n "$DUMPE2FS" ] || err "outils ext4 introuvables (debugfs, mke2fs, e2fsck). Linux/WSL : sudo apt install e2fsprogs ; macOS : brew install e2fsprogs"
 
 case "$MODE" in
-  diagnostic) msg "=== OpenQIARA Claude V19 : diagnostic de la carte SD (lecture seule) ===";;
-  wifi) msg "=== OpenQIARA Claude V19 : correction du Wi-Fi de la carte SD ==="; cfg_charger "$CONF"; cfg_verifier_wifi;;
-  *) msg "=== OpenQIARA Claude V19 : preparation de la carte SD ==="; cfg_charger "$CONF"; cfg_verifier carte;;
+  diagnostic) msg "=== OpenQIARA Claude V20 : diagnostic de la carte SD (lecture seule) ===";;
+  wifi) msg "=== OpenQIARA Claude V20 : correction du Wi-Fi de la carte SD ==="; cfg_charger "$CONF"; cfg_verifier_wifi;;
+  *) msg "=== OpenQIARA Claude V20 : preparation de la carte SD ==="; cfg_charger "$CONF"; cfg_verifier carte;;
 esac
 if [ "$MODE" = carte ]; then
 ok "configuration lue : Wi-Fi « $WIFI_SSID », MQTT $MQTT_SERVEUR:$MQTT_PORT, $CODEC a $DEBIT bit/s, image cle reglage $IMAGE_CLE (1 = chaque seconde), QIARA Plus $QIARA_PLUS"
@@ -72,8 +72,34 @@ fi
 
 # ---------------------------------------------------------------- partitions
 BOUCLES=""
-fin() { local r=$?; [ -n "${TMP:-}" ] && rm -rf "$TMP"; for b in $BOUCLES; do losetup -d "$b" 2>/dev/null; done; exit $r; }
-trap fin EXIT
+# image_vers_p2 <image> : remet /data depuis une sauvegarde ; vrai si la carte la porte a l'identique. P2 doit etre une
+# partition avant ET apres : si le lecteur a disparu, dd cree un simple fichier de ce nom dans /dev, que la relecture
+# trouverait bon (R5-01). Ce faux fichier est retire : il empecherait la carte rebranchee de reprendre son nom.
+image_vers_p2() {
+  [ -b "$P2" ] || return 1
+  dd if="$1" of="$P2" bs=1048576 conv=notrunc 2>/dev/null || true; sync
+  if [ -b "$P2" ] && cmp -s "$P2" "$1"; then return 0; fi
+  if [ -f "$P2" ]; then rm -f "$P2"; fi
+  return 1
+}
+A_REMETTRE=0   # 1 : /data est en cours d'ecriture ; tout arret avant la fin remet la sauvegarde (S-09)
+remettre_data() {
+  [ -n "${ERR_DITE:-}" ] || printf 'ERREUR : ecriture de la carte interrompue ou refusee (carte usee, retiree, ou lecteur debranche ?)\n' >&2
+  msg "Remise de /data dans son etat de depart, a partir de la sauvegarde..."
+  if image_vers_p2 "$SAUV/data-p2.img"; then
+    # /media/oqc est peut-etre ecrit en partie : que rien ne lance cette installation
+    printf 'rm /oqc/A-INSTALLER\n' | "$DEBUGFS" -w "$P3" >/dev/null 2>&1 || true
+    msg "La partition /data de la carte est remise dans son etat de depart (appairage des capteurs compris). Vous pouvez relancer, de preference avec un autre lecteur de carte."
+  else
+    msg "ATTENTION : /data n'a PAS pu etre remise. L'appairage de vos capteurs n'est plus que dans la sauvegarde : $SAUV"
+    msg "  Gardez ce dossier, et ne refaites pas la preparation avant de l'avoir remise. Commande (Linux, ou WSL sous Windows ;"
+    msg "  verifier d'abord le nom de la carte, il peut avoir change) :"
+    msg "  sudo dd if=\"$SAUV/data-p2.img\" of=$P2 bs=1M"
+  fi
+}
+# fenetre fermee : plus rien ne s'affiche, et une remise ne doit s'arreter ni pour cela (set +e) ni sur un second Ctrl-C
+fin() { local r=$?; signaux_ignorer; set +e; if [ "$r" != 0 ] && [ "$A_REMETTRE" = 1 ]; then A_REMETTRE=0; remettre_data; fi; [ -n "${TMP:-}" ] && rm -rf "$TMP"; for b in $BOUCLES; do losetup -d "$b" 2>/dev/null; done; exit $r; }
+trap fin EXIT; signaux_attraper
 TMP=$(mktemp -d)
 if [ -n "$IMAGE" ]; then
   # image d'une carte : une boucle par partition, d'apres sa table (partx), sans dependre de la lecture des partitions par le noyau
@@ -129,7 +155,7 @@ if [ "$ESSAI" = 1 ] && [ "$P3_MONTEE" = 1 ]; then info "controle e2fsck de $P3 s
 else "$E2FSCK" -n "$P3" >/dev/null 2>&1 || err "$P3 (/media) presente des erreurs : la reparer d'abord ($E2FSCK -f $P3, avec sudo), puis relancer ; rien n'a ete ecrit"; fi
 
 if existe "$P2" /openqiara.json; then
-  [ "$REMPLACER" = 1 ] || err "cette carte porte deja OpenQiara (/data/openqiara.json). Pour garder capteurs et reglages, utiliser mettre-a-niveau.sh par SSH ; pour repartir de zero, ajouter --remplacer"
+  [ "$REMPLACER" = 1 ] || err "cette carte porte deja OpenQiara (/data/openqiara.json). Rien n'a ete ecrit. Pour garder capteurs et reglages (conseille) : mettre-a-niveau.sh, par SSH (Mettre-a-niveau.ps1 sous Windows). Pour repartir de zero : ajouter --remplacer (Linux et macOS seulement ; Preparer-carte-SD.ps1, sous Windows, n'a pas encore cette option)"
   info "carte deja sous OpenQiara : sa configuration est sauvegardee puis remplacee (--remplacer)"
 fi
 
@@ -150,15 +176,15 @@ F=$TMP/data; mkdir -p "$F"
 printf '%s' "$WIFI_SSID" > "$F/wifi_ssid"; printf '%s' "$WIFI_PASS" > "$F/wifi_pass"
 : > "$F/bridge"
 cp "$PAQUET/boot.sh" "$F/boot.sh"
-cp "$PAQUET/openqiarad-claude-v19-compact" "$F/openqiarad"
+cp "$PAQUET/openqiarad-claude-v20-compact" "$F/openqiarad"
 cp "$CLE" "$F/ssh_authorized_keys"
 fichier_openqiara "$F/openqiara.json"
 fichier_defauts "$F/openqiara-defauts.json"
 { printf '%s\n' "# /data/post_boot.sh : reglages locaux, execute par boot.sh a la fin du demarrage (sortie dans /data/post_boot.log)."; bloc_post_boot; } > "$F/post_boot.sh"
 bash -n "$F/post_boot.sh" || err "post_boot.sh fabrique invalide"
 M=$TMP/media; mkdir -p "$M"
-for f in openqiarad-claude-v19 openqiarad-claude-v19-compact qp-setup.sh installer.sh services-cloud.sh reglage.sh; do cp "$PAQUET/$f" "$M/$f"; done
-for f in openqiarad-claude-v19 openqiarad-claude-v19-compact; do printf '%s  %s\n' "$(sha256_de "$M/$f")" "$f" > "$M/$f.sha256"; done
+for f in openqiarad-claude-v20 openqiarad-claude-v20-compact qp-setup.sh installer.sh services-cloud.sh reglage.sh; do cp "$PAQUET/$f" "$M/$f"; done
+for f in openqiarad-claude-v20 openqiarad-claude-v20-compact; do printf '%s  %s\n' "$(sha256_de "$M/$f")" "$f" > "$M/$f.sha256"; done
 cp "$F/openqiara-defauts.json" "$M/openqiara-defauts.json"
 fichier_installation "$M/installation.conf"
 : > "$M/A-INSTALLER"
@@ -202,14 +228,15 @@ TOTAL2=$(du -sk "$F" "$TMP/dossiers" | awk '{t+=$1} END {print t}')
 wifi_rappel
 if [ "$ESSAI" = 1 ]; then msg "=== essai : tout est pret, rien n'a ete ecrit ==="; exit 0; fi
 if [ "$OUI" != 1 ]; then
-  printf 'La carte va etre modifiee (/data reformatee). Continuer ? [o/N] '; read -r r
-  case "$r" in [oOyY]*) ;; *) msg "abandon, rien n'a ete ecrit"; exit 1;; esac
+  demander "La carte va etre modifiee (/data reformatee). Continuer ? [o/N] "
+  case "$REPONSE" in [oOyY]*) ;; *) msg "abandon, rien n'a ete ecrit"; exit 1;; esac
 fi
 
 # ---------------------------------------------------------------- sauvegarde
 SAUV="$PWD/sauvegarde-carte-$(date +%Y%m%d-%H%M%S)"
 ( umask 077; mkdir -p "$SAUV" )   # la sauvegarde contient le Wi-Fi et les cles du constructeur : lisible par son seul proprietaire
 dd if="$P2" of="$SAUV/data-p2.img" bs=1048576 2>/dev/null || err "sauvegarde de $P2 impossible : rien n'a ete ecrit"
+cmp -s "$P2" "$SAUV/data-p2.img" || err "sauvegarde relue differente de la carte (place libre sur cet ordinateur ? lecteur de carte ?) : rien n'a ete ecrit"
 # debugfs decoupe sa commande aux espaces : le fichier est lu dans $TMP (sans espace), puis copie dans la sauvegarde,
 # dont le chemin peut en contenir (dossier « Telechargements\Dossier d'ete (copie) » sous Windows, rejeu WSL du simulateur)
 "$DEBUGFS" -R "dump /etc/init.d/rcS.real $TMP/rcS.sauvegarde" "$P1" >/dev/null 2>&1
@@ -217,7 +244,7 @@ dd if="$P2" of="$SAUV/data-p2.img" bs=1048576 2>/dev/null || err "sauvegarde de 
 chmod 600 "$SAUV"/*
 # sous sudo, la sauvegarde revient a l'utilisateur (sans cela, elle appartiendrait a root)
 [ -n "${SUDO_UID:-}" ] && [ "${SUDO_UID}" != 0 ] && chown -R "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$SAUV" 2>/dev/null || true
-ok "sauvegarde : $SAUV (image de /data, rcS.real)"
+ok "sauvegarde relue : $SAUV (image de /data, rcS.real)"
 
 # ---------------------------------------------------------------- p1 : rcS.real
 cp "$SAUV/rcS.real" "$TMP/rcS.real"; change=0
@@ -243,6 +270,7 @@ else info "rcS.real deja prepare"; fi
 
 # ---------------------------------------------------------------- p2 : /data
 ETQ=(); [ -n "$ETIQUETTE2" ] && [ "$ETIQUETTE2" != "<none>" ] && ETQ=(-L "$ETIQUETTE2")
+A_REMETTRE=1
 "$MKE2FS" -q -F -t ext4 -b 4096 -N 256 -m 0 ${ETQ[@]+"${ETQ[@]}"} "$P2" >/dev/null 2>&1 || err "formatage de $P2 impossible (sauvegarde : $SAUV)"
 CMDS=""
 for f in "$F"/*; do
@@ -259,12 +287,15 @@ printf '%s' "$CMDS" | "$DEBUGFS" -w "$P2" >/dev/null 2>&1
 ok "/data reformatee et remplie ($(ls "$F" | wc -l | tr -d ' ') fichiers${DOSSIERS:+, dossiers :$DOSSIERS})"
 
 # ---------------------------------------------------------------- p3 : /media/oqc
-CMDS="mkdir oqc"$'\n'"cd /oqc"$'\n'
+# /media n'est pas reformatee : le dossier peut deja exister (« mkdir » d'un dossier existant laisse un inode perdu, et le
+# controle e2fsck final echouait toujours avec --remplacer), avec le compteur d'essais d'une installation precedente
+CMDS=""; existe "$P3" /oqc || CMDS="mkdir oqc"$'\n'
+CMDS+="cd /oqc"$'\n'"rm essais-installation"$'\n'
 for f in "$M"/*; do n=$(basename "$f"); CMDS+="rm $n"$'\n'; done
 for f in "$M"/*; do
   n=$(basename "$f")
   CMDS+="write $f $n"$'\n'"set_inode_field $n uid 0"$'\n'"set_inode_field $n gid 0"$'\n'
-  case "$n" in openqiarad-claude-v19|openqiarad-claude-v19-compact|*.sh) CMDS+="set_inode_field $n mode 0100755"$'\n';; *) CMDS+="set_inode_field $n mode 0100644"$'\n';; esac
+  case "$n" in openqiarad-claude-v20|openqiarad-claude-v20-compact|*.sh) CMDS+="set_inode_field $n mode 0100755"$'\n';; *) CMDS+="set_inode_field $n mode 0100644"$'\n';; esac
 done
 printf '%s' "$CMDS" | "$DEBUGFS" -w "$P3" >/dev/null 2>&1
 ok "/media/oqc rempli ($(ls "$M" | wc -l | tr -d ' ') fichiers)"
@@ -277,6 +308,7 @@ for f in "$M"/*; do n=$(basename "$f"); "$DEBUGFS" -R "dump /oqc/$n $TMP/relu/me
 [ "$change" = 1 ] && { "$E2FSCK" -fn "$P1" >/dev/null 2>&1 || err "systeme (p1) : controle e2fsck en echec apres ecriture de rcS.real (sauvegarde : $SAUV/rcS.real)"; }
 "$E2FSCK" -fn "$P2" >/dev/null 2>&1 || err "/data : controle e2fsck en echec apres ecriture"
 "$E2FSCK" -fn "$P3" >/dev/null 2>&1 || err "/media : controle e2fsck en echec apres ecriture"
+A_REMETTRE=0
 ok "relecture : tous les fichiers identiques, systemes de fichiers sains"
 sync
 

@@ -50,9 +50,23 @@ HTTP Basic, utilisateur fixe `admin`, mot de passe défini via
 **Tant qu'aucun mot de passe n'est configuré, l'API est ouverte** — y compris
 les commandes qui pilotent le matériel. Depuis OpenQIARA Claude V19, elle
 ne l'est alors qu'aux adresses de la maison (adresses privées, lien local,
-100.64.0.0/10, réseau de la caméra) : toute autre adresse reçoit `403`, pour
-la page, l'API, le flux d'événements et `/stream/`. Le flux RTSP suit la même
-règle. Avec un mot de passe, rien ne change.
+100.64.0.0/10, réseau de la caméra), pour la page, l'API, le flux
+d'événements et `/stream/`. Depuis la V20, la connexion d'une autre adresse est
+coupée sans réponse. Avec un mot de passe, toute adresse est servie si elle le
+donne ; l'extérieur ne peut alors tenir que 64 des 128 connexions.
+
+Le flux RTSP n'a pas de mot de passe : depuis la V20, il ne se donne qu'aux
+adresses de la maison, **même quand un mot de passe est réglé**. Pour l'ouvrir
+exprès à toute adresse, écrire `"allow_remote": true` dans la partie `rtsp` de
+`/data/openqiara.json`, puis redémarrer la caméra. Un VPN est préférable.
+
+La vidéo de la page suit la même règle et le même réglage : hors de la maison,
+`/stream/` et `POST /api/v1/commands/stream/start` répondent `403`, **même avec
+le bon mot de passe**. Le reste de la page et de l'API y reste accessible avec
+le mot de passe.
+
+Après cinq mots de passe faux de suite, une adresse attend une seconde avant
+chaque réponse. Rien n'est verrouillé, et un client déjà accepté n'attend pas.
 
 ```console
 $ curl -u admin:motdepasse http://camera/api/v1/status
@@ -76,7 +90,10 @@ acceptée. Trois cas où l'écart est visible :
 
 - `POST /commands/reboot` répond **avant** de redémarrer. Un échec de
   `reboot` n'est jamais remonté.
-- `POST /commands/alarm` renvoie un état *optimiste*. En mode `alarmo`, la
+- `POST /commands/alarm` répond `409` si le mode d'alarme a été changé et
+  attend un redémarrage, et `503` si l'ordre n'a pas pu être transmis (alarme
+  pas encore prête, Home Assistant injoignable). Rien n'a alors changé. Sinon
+  il renvoie un état *optimiste*. En mode `alarmo`, la
   vérité arrive quelques centaines de ms plus tard via MQTT et peut
   contredire la réponse. Pour l'état réel, lire `GET /api/v1/alarm` ou
   s'abonner au flux SSE.
@@ -112,7 +129,8 @@ pas un état, elles déclenchent un effet.
 radio : les capteurs le signalent eux-mêmes, et les changements arrivent
 par le flux SSE. `night_allowed` : capteur ignoré quand l'alarme est
 armée pour la nuit. `instant` : capteur qui déclenche l'alarme sans
-délai d'entrée (une fenêtre). Les deux sont transmis à la sirène, qui
+délai d'entrée (une fenêtre). `label` : 64 caractères affichables au
+plus, `400` sinon. Les deux premiers sont transmis à la sirène, qui
 tient l'alarme. `siren_state` (sirène) : l'état qu'elle rapporte.
 
 ### Appairage
@@ -177,6 +195,8 @@ Contraintes validées côté serveur (`400` sinon) :
   (ou aucun), hôte non vide, port numérique dans `1..65535`. Schéma TLS
   obligatoire si des `tls_*` sont configurés (fichier uniquement, cf.
   [mqtt.md](mqtt.md)).
+- `password` MQTT — à redonner quand `broker` change et qu'un mot de passe est
+  enregistré : il n'est jamais présenté à une autre adresse sans cela.
 - `pin` HomeKit — 8 chiffres, codes triviaux refusés (Apple les rejette de
   toute façon à l'appairage).
 - `password` admin — 8 caractères minimum, ou chaîne vide pour **désactiver
@@ -194,8 +214,14 @@ Notes :
   renvoie en clair, parce que l'UI les affiche pour que l'utilisateur les
   retrouve. Ce sont les codes qui désarment l'alarme — ne pas exposer cette
   API hors du réseau local, et configurer un mot de passe admin.
-- `PUT /config/mqtt` répond `{"reboot_required":true}` : le broker n'est lu
-  qu'au boot. `PUT /config/web` répond `{"restart_required":true}`.
+- `PUT /config/mqtt` répond `{"reboot_required":true}` quand les réglages
+  diffèrent de ceux en service : le broker n'est lu qu'au boot. `PUT
+  /config/web` répond `{"restart_required":true}`.
+- `PUT /config/alarm` répond `{"restart_required":true}` quand le mode réglé
+  n'est pas celui en service. **D'ici au redémarrage, l'API refuse
+  d'armer** (`409`) ; désarmer reste possible. `GET /config/alarm` et
+  `GET /alarm` le disent aussi, et `GET /alarm` donne l'état de l'alarme
+  encore en service.
 
 ### Mise à jour
 
@@ -339,7 +365,8 @@ GET /stream/{fichier}
 
 Sert le flux en HLS (MPEG-TS, 1080p + AAC-LC), muxé par openqiarad à la
 demande. `HLS_TEST.m3u8`, à la racine ou sous `720p/`, est la playlist
-principale. `503` si aucune image n'arrive en 10 s (clapet fermé).
+principale. `503` si aucune image n'arrive en 10 s (clapet fermé), `403` hors
+de la maison.
 
 Si `hlcamd` se fige pendant qu'on regarde, openqiarad le relance de lui-même
 (plus d'image depuis 10 s) : la lecture reprend après quelques secondes.
@@ -348,10 +375,17 @@ Si `hlcamd` se fige pendant qu'on regarde, openqiarad le relance de lui-même
 
 Seule la page de la caméra peut piloter l'API depuis un navigateur : un ordre
 (`POST`, `PUT`, `DELETE`) venant d'un autre site répond `403`, et aucun
-en-tête CORS ne laisse un autre site lire les réponses. Les scripts et les
+en-tête CORS ne laisse un autre site lire les réponses. Le flux d'événements
+demandé par la page d'un autre site répond `403` aussi. Les scripts et les
 applications n'envoient pas d'en-tête `Origin` : rien ne change pour eux.
 
 Sans mot de passe, la caméra ne répond en outre qu'à son adresse IP, à un nom
 sans point ou à un nom de réseau domestique (`.local`, `.lan`, `.home`,
 `.internal`, `.localdomain`, `.home.arpa`). Derrière un reverse proxy avec
 votre propre domaine, configurez un mot de passe.
+
+Depuis la V20, la page ne s'affiche pas dans le cadre d'une autre page, pour
+qu'un site piégé ne puisse pas faire cliquer sur « Désarmer ». Une carte « page
+web » de Home Assistant reste donc vide. Pour le permettre, écrire
+`"allow_framing": true` dans la partie `web` de `/data/openqiara.json`, puis
+redémarrer la caméra.

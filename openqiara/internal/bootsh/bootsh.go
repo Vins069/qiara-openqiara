@@ -13,8 +13,9 @@
 //   - the new file is written beside, synced, read back and checked by the
 //     shell, then renamed over the old one: at any instant, a power cut
 //     leaves one of the two complete scripts. The old one is kept;
-//   - une fois le remplacement fait, un témoin est posé : un ancien script
-//     remis ensuite à la main depuis la copie gardée n'est plus remplacé.
+//   - une fois le remplacement fait, un témoin est posé, avec l'empreinte du
+//     script mis en place : un ancien script remis ensuite à la main depuis la
+//     copie gardée n'est plus remplacé.
 //   - le remplacement est un réglage (Enabled). Coupé, rien n'est écrit sur
 //     /data, pas même la copie de l'ancien : le journal dit qu'un script plus
 //     récent existe et comment l'installer, et State le dit à la page.
@@ -35,17 +36,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
 )
 
 // Published are the boot.sh of the versions that can update themselves
-// (V17 is the first), by SHA-256. Each new version adds the one before it
-// (TestEmbedded prints the current one; V19's to be added in V20).
+// (V17 is the first), by SHA-256. A new boot.sh is added here when its version
+// is packaged (TestPublishedSuitLePaquetPublie fails otherwise), and to
+// BOOT_PUBLIES in installation/commun.sh, which a shell test compares to this.
 var Published = map[string]string{
 	"c401f128159167844861915d08c9f4bc079333f1f9e3ae1482babeb523ca91e6": "V17",
 	"fc8638117c0fb1972335af4182bbbd41a8ec4697f903720f5b8d90de931e582a": "V18",
+	"eb80d3057c2f782267763a8b53dc4c9dde9e6b41847e653030dc6a92679e1697": "V19",
 }
 
 // maxScript : taille au-delà de laquelle un fichier n'est pas lu comme un
@@ -94,7 +99,8 @@ const (
 type Updater struct {
 	Path   string // /data/boot.sh
 	Backup string // /data/boot.sh.avant-v19
-	// Done : témoin écrit une fois boot.sh remplacé (/data/boot.sh.pose-v19).
+	// Done : témoin écrit une fois boot.sh remplacé (/data/boot.sh.pose-v19), son
+	// empreinte dedans. Le nom ne change pas avec les versions : c'est elle qui compte.
 	// Vide : pas de témoin (comportement d'avant).
 	Done  string
 	New   []byte
@@ -237,9 +243,11 @@ func (u *Updater) once(ctx context.Context) (Result, error) {
 	}
 	// Déjà remplacé une fois, et un ancien script publié est de retour : il a
 	// été remis à la main (cp boot.sh.avant-v19 boot.sh), il reste. Retirer le
-	// témoin permet de nouveau la mise à jour.
+	// témoin permet de nouveau la mise à jour. Le script en place est celui que
+	// le témoin annonce, ou un plus récent (mise à niveau par SSH) : ce n'est pas
+	// un retour, il suit les versions (S-01).
 	if u.Done != "" {
-		if _, err := os.Lstat(u.Done); err == nil {
+		if _, err := os.Lstat(u.Done); err == nil && !stillOurs(u.Done, sum(old)) {
 			u.Log.Info("boot.sh was updated once and an older one is back: put back by hand, left alone", "is", from, "done", u.Done)
 			return Custom, nil
 		}
@@ -309,6 +317,27 @@ func (u *Updater) once(ctx context.Context) (Result, error) {
 	}
 	u.Log.Warn("boot.sh updated, in use at the next start of the camera", "from", from, "backup", u.Backup)
 	return Replaced, nil
+}
+
+// stillOurs : le script d'empreinte inPlace est celui que le témoin annonce, ou
+// un script publié plus récent. Témoin illisible ou empreinte inconnue : faux.
+func stillOurs(done, inPlace string) bool {
+	b, err := os.ReadFile(done)
+	if err != nil {
+		return false
+	}
+	noted := string(bytes.TrimSpace(b))
+	n, was := number(Published[inPlace]), number(Published[noted])
+	return noted == inPlace || was > 0 && n > was
+}
+
+// number : 19 pour « V19 », 0 si ce n'est pas une version.
+func number(v string) int {
+	n, err := strconv.Atoi(strings.TrimPrefix(v, "V"))
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // writeSynced writes an executable file, syncs it and reads it back.

@@ -27,11 +27,16 @@ type discoveryPayload struct {
 	Icon             string             `json:"icon,omitempty"`
 	Options          []string           `json:"options,omitempty"` // enum sensor states, select options
 	// number entities: bounds, step and input mode ("box": a typed value).
-	Min    *float64 `json:"min,omitempty"`
-	Max    *float64 `json:"max,omitempty"`
-	Step   *float64 `json:"step,omitempty"`
-	Mode   string   `json:"mode,omitempty"`
-	Device haDevice `json:"device"`
+	Min  *float64 `json:"min,omitempty"`
+	Max  *float64 `json:"max,omitempty"`
+	Step *float64 `json:"step,omitempty"`
+	Mode string   `json:"mode,omitempty"`
+	// DefaultEntityID is the entity_id asked for when Home Assistant creates
+	// the entity: without it, recent versions put the room's name in front, and
+	// the alerts supplied with the camera do not find it. An entity already
+	// there keeps its own.
+	DefaultEntityID string   `json:"default_entity_id,omitempty"`
+	Device          haDevice `json:"device"`
 }
 
 // availabilityItem points an entity at the topic that says whether the

@@ -687,7 +687,9 @@ func (s *Service) Run(ctx context.Context, every time.Duration) {
 }
 
 func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 2 * time.Second // un enfant qui garde la sortie ouverte (G-17)
+	return cmd.CombinedOutput()
 }
 
 // oneLine keeps a text on one line of at most 120 bytes, for the log.

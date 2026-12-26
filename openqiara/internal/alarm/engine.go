@@ -49,6 +49,10 @@ const (
 // end of a delay, for the siren to report it first. A variable for tests.
 var sirenMargin = 5 * time.Second
 
+// saveRetry is how often a failed write of the state is tried again (card
+// full or worn). A variable for tests.
+var saveRetry = 30 * time.Second
+
 // persistedState is the on-disk representation.
 type persistedState struct {
 	State       State `json:"state"`
@@ -118,6 +122,9 @@ type Engine struct {
 	deadline time.Time // end of the delay in progress
 	timerGen int       // bumped by every transition: stale timers do nothing
 	closed   bool      // Close: no more writes
+	unsaved  bool      // the last write failed: another try is due
+	saveGen  int       // bumped by every state to write
+	saving   bool      // a retry is writing, without the lock
 
 	armingDelay  time.Duration
 	pendingDelay time.Duration
@@ -132,6 +139,7 @@ type Engine struct {
 	path      string
 	configFor ConfigProvider
 	onChange  StateChangeCallback
+	onSave    func(error) // SetOnSave
 	logger    *slog.Logger
 }
 
@@ -166,6 +174,15 @@ func (e *Engine) SetTimings(arming, pending time.Duration) {
 	if pending > 0 {
 		e.pendingDelay = pending
 	}
+}
+
+// SetOnSave sets what is told when the state cannot be written, then nil once
+// it is again. Until then a restart would bring an older state back. Called
+// under the engine's lock, like the state callback.
+func (e *Engine) SetOnSave(fn func(error)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.onSave = fn
 }
 
 // Load restores the engine state from disk and tells the siren what to
@@ -250,8 +267,8 @@ func (e *Engine) HandleCommand(cmd string, source Source) {
 		if e.state == StateDisarmed {
 			return
 		}
-		e.transitionLocked(StateDisarmed, "user disarm")
 		e.siren.Disarm()
+		e.transitionLocked(StateDisarmed, "user disarm")
 
 	case "arm_away", "arm_night":
 		mode := StateArmedAway
@@ -280,8 +297,8 @@ func (e *Engine) HandleCommand(cmd string, source Source) {
 				return
 			}
 			e.mode = mode
-			e.transitionLocked(mode, "switch mode")
 			e.siren.Arm(mode == StateArmedNight, false)
+			e.transitionLocked(mode, "switch mode")
 			e.inAlarmLocked() // night to away: a sensor now watched
 		default:
 			// Arming, pending or triggered: disarm first.
@@ -351,8 +368,8 @@ func (e *Engine) sensorAlarmLocked(sensorID int) {
 			e.triggerLocked("instant sensor")
 			return
 		}
-		e.transitionLocked(StatePending, "entry delay")
 		e.siren.EntryDelay()
+		e.transitionLocked(StatePending, "entry delay")
 		e.entryTimerLocked()
 	case StatePending:
 		if instant {
@@ -374,8 +391,8 @@ func (e *Engine) entryTimerLocked() {
 }
 
 func (e *Engine) triggerLocked(reason string) {
-	e.transitionLocked(StateTriggered, reason)
 	e.siren.Alert()
+	e.transitionLocked(StateTriggered, reason)
 }
 
 // HandleSirenState moves the alarm on as the siren reports: the end of its
@@ -427,7 +444,8 @@ func (e *Engine) Close() {
 	e.closed = true
 }
 
-// transitionLocked changes state, persists, notifies.
+// transitionLocked changes state, persists, notifies. The siren is always
+// told first: what follows (Home Assistant, the card) may take seconds.
 func (e *Engine) transitionLocked(newState State, reason string) {
 	old := e.state
 	e.state = newState
@@ -457,15 +475,63 @@ func (e *Engine) snapshotLocked() Snapshot {
 	return snap
 }
 
+// saveLocked writes the state, under the lock: it is on the card before
+// anything else happens. While a retry is writing, it leaves the new state
+// to it rather than wait.
 func (e *Engine) saveLocked() {
 	if e.closed {
 		return
 	}
-	p := persistedState{State: e.state, Mode: e.mode, ArmedAt: e.armedAt, TriggeredBy: e.trigBy}
+	e.saveGen++
+	if e.saving {
+		return
+	}
+	e.savedLocked(e.write(e.stateLocked()))
+}
+
+// retrySave tries a failed write again, without the lock while it writes: a
+// failing card can block for seconds, and the siren must not wait for it.
+func (e *Engine) retrySave(gen int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed || e.saving || e.saveGen != gen { // else a later write took over
+		return
+	}
+	e.saving = true
+	var err error
+	for again := true; again && !e.closed; again = e.saveGen != gen { // changed meanwhile
+		gen = e.saveGen
+		p := e.stateLocked()
+		e.mu.Unlock()
+		err = e.write(p)
+		e.mu.Lock()
+	}
+	e.saving = false
+	e.savedLocked(err)
+}
+
+// savedLocked takes the result of a write.
+func (e *Engine) savedLocked(err error) {
+	if err != nil {
+		e.logger.Error("alarm: write state", "error", err)
+		gen := e.saveGen
+		time.AfterFunc(saveRetry, func() { e.retrySave(gen) })
+	}
+	if e.onSave != nil && (err != nil) != e.unsaved {
+		e.onSave(err)
+	}
+	e.unsaved = err != nil
+}
+
+func (e *Engine) stateLocked() persistedState {
+	return persistedState{State: e.state, Mode: e.mode, ArmedAt: e.armedAt, TriggeredBy: e.trigBy}
+}
+
+// write puts the state on the card, one write at a time (saving).
+func (e *Engine) write(p persistedState) error {
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
-		e.logger.Error("alarm: marshal state", "error", err)
-		return
+		return err
 	}
 	// Whole or not at all: a temporary file in the same
 	// directory, flushed to the card, then renamed over the old one. A
@@ -486,6 +552,6 @@ func (e *Engine) saveLocked() {
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
-		e.logger.Error("alarm: write state", "error", err)
 	}
+	return err
 }

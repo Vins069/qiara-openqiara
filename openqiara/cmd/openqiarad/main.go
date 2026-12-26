@@ -121,6 +121,12 @@ func main() {
 		logger.Info("settings change applied", "file", *settingsPath, "fields", strings.Join(set, ","))
 	}
 	cfg := store.Get()
+	// Le mode d'alarme en service : celui du démarrage, jusqu'au suivant. Le
+	// moteur, l'entité de Home Assistant et l'accessoire HomeKit sont créés pour
+	// lui ; relire le réglage en marche laissait une maison « armée » sans
+	// personne pour l'écouter quand la page passait à Alarmo (V20, Q-04).
+	alarmMode := cfg.AlarmMode()
+	standalone := alarmMode == "standalone"
 
 	// The video codec: what hlcamd is asked for (video.codec,
 	// read by camera_boot.sh too), and the codec served by RTSP, HLS and
@@ -135,12 +141,13 @@ func main() {
 	}
 	codecState := nal.NewState(codecCfg, logger)
 	diagKick := make(chan struct{}, 1)
-	codecState.OnChange = func(nal.Codec) {
+	diagNow := func() {
 		select {
 		case diagKick <- struct{}{}:
 		default:
 		}
 	}
+	codecState.OnChange = func(nal.Codec) { diagNow() }
 	logger.Info("video: codec configuré", "codec", codecCfg.String())
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -153,6 +160,12 @@ func main() {
 		os.Exit(1)
 	}
 	defer func() { _ = cam.Close() }()
+	// Where the shutter is: the gateway's word, right even if the config could
+	// not be written (/data full).
+	shutterOpen := func() bool { return !store.Get().ShutterClosed }
+	if rc, ok := cam.(*camera.RadioClient); ok {
+		shutterOpen = rc.ShutterOpen
+	}
 
 	sensors := cam.CachedSensors()
 	logger.Info("sensors loaded", "count", len(sensors))
@@ -178,6 +191,8 @@ func main() {
 	// Empty until the alarm engine (standalone) or Alarmo sets it: a
 	// "disarmed" default here was republished by OnConnect before the real
 	// state loaded, a phantom disarm in HA at every boot (#58).
+
+	var alarmoWatcher alarmoWatch // an order that Alarmo did not react to (alarmo_answer.go)
 
 	// Command handler shared by all publishers
 	cmds := &publisher.CommandHandler{
@@ -207,6 +222,8 @@ func main() {
 			}
 		},
 	}
+
+	go applyIPv6(ctx, cfg, wifiIPv6, 5*time.Second, logger)
 
 	// Image settings: hlcamd's night exposure limits, day/night
 	// threshold and the day image, read from its parameters file and written
@@ -251,17 +268,17 @@ func main() {
 		}
 		// In alarmo mode, don't publish our own alarm_control_panel entity —
 		// Alarmo is the source of truth for the alarm state in HA.
-		mqttPub.PublishAlarmEntity = cfg.AlarmMode() == "standalone"
+		mqttPub.PublishAlarmEntity = standalone
 
 		// Re-pushed on every (re)connect so HA recovers after a broker/HA
 		// restart without a daemon reboot.
 		mqttPub.HAPublisher().SetOnConnect(func() {
-			republishSensorStates(ctx, cam.CachedSensors(), mqttPub.PublishSensorState, logger)
+			republishSensorStates(ctx, cam.CachedSensors(), mqttPub.HAPublisher().HasLast, mqttPub.PublishSensorState, logger)
 			// The camera's own detection entities, published or removed.
 			if err := mqttPub.HAPublisher().SyncIVEntities(ctx, ivDetectionWanted(store.Get().Video, hlcamdOptionsPath)); err != nil {
 				logger.Warn("mqtt: IV entities not synced on connect", "error", err)
 			}
-			if err := mqttPub.HAPublisher().PublishShutterState(ctx, !store.Get().ShutterClosed); err != nil {
+			if err := mqttPub.PublishShutter(ctx, shutterOpen); err != nil {
 				logger.Warn("republish shutter state on connect failed", "error", err)
 			}
 			// The image settings as last read: their retained
@@ -282,7 +299,7 @@ func main() {
 			// state after a broker/HA restart that dropped the retained value.
 			// Standalone only — in alarmo mode HA Alarmo owns the panel and we
 			// don't publish a standalone alarm entity. See #29.
-			if store.Get().AlarmMode() == "standalone" {
+			if standalone {
 				if st := getAlarmState(); st != "" {
 					if err := mqttPub.PublishAlarmState(ctx, st); err != nil {
 						logger.Warn("republish alarm state on connect failed", "error", err)
@@ -290,6 +307,10 @@ func main() {
 				}
 			}
 		})
+
+		// What a restart during an outage would forget (R1-12).
+		mqttPub.HAPublisher().SetSensors(cam.CachedSensors)
+		mqttPub.HAPublisher().KeepMissed(ctx, "/data/openqiara_avis.json")
 
 		// Start no longer fails on an unreachable broker: paho reconnects in the
 		// background and re-publishes discovery + state via OnConnect.
@@ -336,6 +357,7 @@ func main() {
 	// when the hub's samples stop.
 	var mediaHub *mediahub.Hub
 	hlcamdResumer := camera.NewHlcamdResumer(func() time.Time { return mediaHub.LastSample() }, 10*time.Second, 5*time.Second, logger)
+	hlcamdResumer.SetOpen(shutterOpen()) // closed, nothing resumes the streams, from the start
 	mediaHub = mediahub.New("multicast 1080p + audio", mediahub.Multicast(camera.MulticastVideoMain, camera.MulticastAudio, logger), hlcamdResumer, logger)
 	mediaHub.SetCodecState(codecState)
 	hlsSrv := hlsserver.New(mediaHub, true, logger)
@@ -344,7 +366,7 @@ func main() {
 	go func() {
 		select {
 		case <-time.After(10 * time.Second): // hlcamd registers on fbxbus
-			hlcamdResumer.Shutter(ctx, !store.Get().ShutterClosed)
+			hlcamdResumer.Follow(ctx)
 		case <-ctx.Done():
 		}
 	}()
@@ -353,16 +375,23 @@ func main() {
 	keeper := camera.NewHlcamdKeeper(codecCfg.Option(),
 		func() (string, []string) { return hlcamdOptions(store.Get().Video, hlcamdOptionsPath) },
 		func(ctx context.Context) {
-			hlcamdResumer.Shutter(ctx, !store.Get().ShutterClosed)
+			if rc, ok := cam.(*camera.RadioClient); ok {
+				rc.HlcamdBack()
+			}
+			hlcamdResumer.Follow(ctx)
 			videoSvc.Kick()
 		}, logger)
 	// Pas de relance de repli sur une caméra dont le boot.sh est personnel (bootscript.go).
 	keeper.FallbackOK = hlcamdFallbackOK
-	keeper.Check = pictureCheck(func() bool { return store.Get().ShutterClosed },
+	keeper.Check = pictureCheck(func() bool { return !shutterOpen() },
 		func(ctx context.Context) error {
 			return probeVideo(ctx, mediaHub, codecState.Configured(), 2*time.Minute)
 		})
+	// « Vidéo sans image » (video_sans_image.go) : dite à Home Assistant dès qu'elle change.
+	keeper.OnReport = diagNow
 	go keeper.Run(ctx)
+	var noPicture noPictureWatch
+	go noPicture.run(ctx, mediaHub, shutterOpen, diagNow)
 
 	// boot.sh follows the version of the daemon once it is validated: the
 	// signed update replaces the binary only (internal/bootsh).
@@ -381,13 +410,13 @@ func main() {
 			Name: cfg.HomeKit.Name,
 			// Don't expose our SecuritySystem when Alarmo already exposes one
 			// via HA's HomeKit integration — avoids showing 2 alarm panels.
-			ExposeAlarm: cfg.AlarmMode() != "alarmo",
+			ExposeAlarm: standalone,
 			Camera: publisher.CameraConfig{
 				Enabled: homekitCameraEnabled(cfg.HomeKit.Camera.Enabled, codecCfg, logger),
 				Name:    cfg.HomeKit.Camera.Name,
 			},
 		}, logger)
-		hkPub.PublishShutterState(!store.Get().ShutterClosed)
+		hkPub.PublishShutterState(shutterOpen())
 		if err := hkPub.Start(ctx, sensors, cmds); err != nil {
 			logger.Error("failed to start HomeKit publisher", "error", err)
 		} else {
@@ -402,21 +431,24 @@ func main() {
 	// moved it.
 	if rc, ok := cam.(*camera.RadioClient); ok {
 		rc.OnShutter = func(ctx context.Context, open bool) {
+			hlcamdResumer.SetOpen(open)
 			if err := store.Update(func(c *config.Config) { c.ShutterClosed = !open }); err != nil {
 				logger.Warn("shutter state not saved", "error", err)
 			}
-			hlcamdResumer.Shutter(ctx, open)
-			// The shutter set hlcamd's day/night mode: the image settings
-			// read it again soon rather than at the next minute.
-			videoSvc.Kick()
 			if mqttPub != nil {
-				if err := mqttPub.HAPublisher().PublishShutterState(ctx, open); err != nil {
+				if err := mqttPub.PublishShutter(ctx, shutterOpen); err != nil {
 					logger.Warn("publish shutter state failed", "error", err)
 				}
 			}
 			if hkPub != nil {
 				hkPub.PublishShutterState(open)
 			}
+		}
+		rc.FollowShutter = func(ctx context.Context) {
+			hlcamdResumer.Follow(ctx)
+			// The shutter set hlcamd's day/night mode: the image settings
+			// read it again soon rather than at the next minute.
+			videoSvc.Kick()
 		}
 	}
 
@@ -432,9 +464,9 @@ func main() {
 			Audio:          true,
 			ParamsFile:     filepath.Join(filepath.Dir(*configPath), "openqiara_rtsp_h264_params"),
 			ParamsFileH265: filepath.Join(filepath.Dir(*configPath), "openqiara_rtsp_h265_params"),
-			// Sans mot de passe sur la page, le flux ne se donne qu'aux adresses
-			// de la maison (même filtre que la page, posé à l'acceptation).
-			Accept: rtspAccept(func() bool { return store.Get().Admin.AuthEnabled() }, &homenet.Guard{}),
+			// Le flux ne se donne qu'aux adresses de la maison, avec ou sans
+			// mot de passe sur la page (filtre posé à l'acceptation).
+			Accept: rtspMaison(cfg.RTSP.AllowRemote, &homenet.Guard{}, logger),
 		}, mediaHub, logger)
 		rtspSrv.SetCodecState(codecState)
 		if err := rtspSrv.Start(ctx); err != nil {
@@ -476,20 +508,12 @@ func main() {
 				logger.Warn("homekit rebuild failed", "error", err)
 			}
 		},
-		OnAlarmStateChanged: func(ctx context.Context, state string) error {
-			setAlarmState(state)
-			for _, p := range pubs {
-				if err := p.PublishAlarmState(ctx, state); err != nil {
-					logger.Warn("publish alarm state failed", "error", err)
-				}
-			}
-			return nil
-		},
 	}
 	var webSrv *web.Server
 	if cfg.WebEnabled() {
 		webSrv = web.NewServer(cam, store, mqttConnected, mqttCB, staticweb.StaticFiles, logger)
 		webSrv.SetVersion(BuildInfo())
+		webSrv.SetAlarmModeInService(alarmMode)
 		if *debugAPI {
 			webSrv.EnableDebugEndpoints()
 			logger.Warn("debug API endpoints enabled — DO NOT use in production")
@@ -558,7 +582,8 @@ func main() {
 	var signedUpd atomic.Pointer[sigupdate.Updater]
 	if mqttPub != nil {
 		go serveDiagnostics(ctx, mqttPub, cam, BuildInfo(), codecState, mediaHub, &signedUpd,
-			func() bool { return store.Get().Admin.AuthEnabled() }, bootScriptState(bootUpd), diagKick, logger)
+			func() bool { return store.Get().Admin.AuthEnabled() }, bootScriptState(bootUpd),
+			func() map[string]any { return noPicture.diag(keeper.Report()) }, diagKick, logger)
 	}
 	// The camera's HomeKit motion sensor (HomeKit Secure Video's trigger)
 	// is on while anyone, person or pet, is in sight.
@@ -685,7 +710,7 @@ func main() {
 		Disarmed: func() bool { return getAlarmState() == string(alarm.StateDisarmed) },
 		Logger:   logger,
 		// Flux vidéo : cache ouvert, des images du codec réglé avec une image clé (video_probe.go).
-		ShutterOpen: func() bool { return !store.Get().ShutterClosed },
+		ShutterOpen: shutterOpen,
 		VideoProbe: func(ctx context.Context, wait time.Duration) error {
 			return probeVideo(ctx, mediaHub, codecState.Configured(), wait)
 		},
@@ -743,10 +768,13 @@ func main() {
 	// mode HA Alarmo is the source of truth and the engine would just
 	// shadow its state, causing drift and useless persistence churn.
 	var alarmEngine *alarm.Engine
-	if store.Get().AlarmMode() == "standalone" {
+	if standalone {
 		alarmEngine = alarm.New("/data/openqiara_alarm.json", siren, alarmConfigFor, alarmStateCallback, logger)
 		cfg := store.Get()
 		alarmEngine.SetTimings(cfg.ArmingDelay(), cfg.PendingDelay())
+		if mqttPub != nil {
+			alarmEngine.SetOnSave(func(err error) { _ = mqttPub.PublishAlarmSaved(ctx, err == nil) })
+		}
 		if err := alarmEngine.Load(); err != nil {
 			logger.Warn("alarm: load failed, starting fresh", "error", err)
 		}
@@ -778,8 +806,8 @@ func main() {
 	// `source` qualifie l'origine : SourceLocal (KPD physique = délai armement
 	// appliqué) vs SourceRemote (HK/web/MQTT = armement immédiat, sinon un intrus
 	// aurait 60s pour fuir après alerte distante).
-	// Config is re-read on every call so mode switches take effect at runtime.
-	dispatchAlarmCommand := func(cmd string, source alarm.Source) {
+	// The mode is the one in service: a switch takes effect at the next start.
+	dispatchAlarmCommand := func(cmd string, source alarm.Source) error {
 		// Normalise "ARM_AWAY"/"armed_away" → "arm_away" etc.
 		switch cmd {
 		case "disarmed", "DISARM":
@@ -790,12 +818,11 @@ func main() {
 			cmd = "arm_night"
 		}
 		if cmd != "disarm" && cmd != "arm_away" && cmd != "arm_night" {
-			return
+			return errors.New("ordre inconnu")
 		}
 
-		cfg := store.Get()
-		if cfg.AlarmMode() == "alarmo" {
-			topic, _ := cfg.AlarmoTopics()
+		if !standalone {
+			topic, _ := store.Get().AlarmoTopics()
 			var payload string
 			switch cmd {
 			case "arm_away":
@@ -809,40 +836,63 @@ func main() {
 				// PublishCommand, not PublishRaw: a retained ARM_AWAY is
 				// replayed to Alarmo every time it reconnects, so it would
 				// re-arm from a stale command after each HA restart.
+				at, answer := time.Now(), alarmoWatcher.sending(payload, getAlarmState())
 				if err := mqttPub.HAPublisher().PublishCommand(ctx, topic, []byte(payload)); err != nil {
-					logger.Warn("alarmo command publish failed", "topic", topic, "error", err)
+					// Forgotten, never sent late: Home Assistant is told so
+					// when it is back.
+					logger.Warn("alarmo command publish failed", "topic", topic, "payload", payload, "error", err)
+					mqttPub.HAPublisher().OrderLost(payload, "not_sent", at)
+					return errors.New("Home Assistant (MQTT) ne répond pas")
 				} else {
 					logger.Info("alarm command → alarmo", "topic", topic, "payload", payload, "source", source)
+					if mqttPub.HAPublisher().HAStopped() {
+						logger.Warn("alarm command sent while Home Assistant is stopped", "payload", payload)
+						mqttPub.HAPublisher().OrderLost(payload, "home_assistant_stopped", at)
+					} else {
+						answer(func() {
+							logger.Warn("alarmo did not react to the command", "payload", payload)
+							mqttPub.HAPublisher().OrderLost(payload, "no_answer", at)
+						})
+					}
 				}
+			} else {
+				logger.Error("alarm order ignored: alarmo mode without an MQTT broker", "payload", payload, "source", source)
+				return errors.New("mode Alarmo sans courtier MQTT")
 			}
-			return
+			return nil
 		}
 		// standalone: feed the local engine.
 		logger.Info("alarm command → engine", "cmd", cmd, "source", source)
-		if alarmEngine != nil {
-			alarmEngine.HandleCommand(cmd, source)
-		}
+		alarmEngine.HandleCommand(cmd, source)
+		return nil
 	}
 
 	// Wire up alarm commands from publishers (MQTT/HomeKit) to the dispatcher.
 	// MQTT et HomeKit = sources distantes (skip délai d'armement).
-	cmds.OnAlarmCommand = func(cmd string) { dispatchAlarmCommand(cmd, alarm.SourceRemote) }
-	mqttCB.OnAlarmCommand = func(_ context.Context, cmd string) {
-		dispatchAlarmCommand(cmd, alarm.SourceRemote)
+	cmds.OnAlarmCommand = func(cmd string) { _ = dispatchAlarmCommand(cmd, alarm.SourceRemote) }
+	mqttCB.OnAlarmOrder = func(_ context.Context, cmd string) error {
+		return dispatchAlarmCommand(cmd, alarm.SourceRemote)
 	}
 
 	// Subscribe to alarmo/state to reflect Alarmo's state in our UI when in
-	// alarmo mode. We subscribe unconditionally so mode can be switched at
-	// runtime. The handler only acts if current mode is "alarmo".
+	// alarmo mode. The handler only acts if the mode in service is "alarmo".
 	if mqttPub != nil {
+		mqttPub.HAPublisher().Subscribe("homeassistant/status", func(_ string, payload []byte) {
+			mqttPub.HAPublisher().SetHAStopped(string(payload) == "offline")
+		})
 		_, alarmoStateTopic := store.Get().AlarmoTopics()
 		mqttPub.HAPublisher().Subscribe(alarmoStateTopic, func(topic string, payload []byte) {
-			if store.Get().AlarmMode() != "alarmo" {
+			if standalone {
 				return
 			}
 			state := string(payload)
 			prev := getAlarmState()
 			logger.Info("alarmo state received", "state", state, "prev", prev)
+			// The state retained by the broker, received again on each
+			// connection, is no answer: only a change is.
+			if prev != "" && state != prev {
+				alarmoWatcher.changes.Add(1)
+			}
 			if webSrv != nil {
 				webSrv.SetAlarmState(state)
 				webSrv.PublishEvent("alarm", web.AlarmSnapshot{State: state})
@@ -866,7 +916,7 @@ func main() {
 	// wanted, and in standalone mode they move the alarm on.
 	onSirenState := func(state string) {
 		siren.HandleReport(alarm.SirenState(state))
-		if alarmEngine != nil && store.Get().AlarmMode() == "standalone" {
+		if alarmEngine != nil {
 			alarmEngine.HandleSirenState(alarm.SirenState(state))
 		}
 	}
@@ -912,7 +962,7 @@ func main() {
 		return h
 	})
 
-	forwardEvents(ctx, cam, pubs, webSrv, alarmEngine, store, dispatchAlarmCommand, onSirenState, logger)
+	forwardEvents(ctx, cam, pubs, webSrv, alarmEngine, func(cmd string, src alarm.Source) { _ = dispatchAlarmCommand(cmd, src) }, onSirenState, logger)
 }
 
 // homekitCameraEnabled tells whether the HomeKit camera accessory is
@@ -977,15 +1027,15 @@ func webSrvSetAlarm(state string, pubs []publisher.Publisher, ctx context.Contex
 
 // republishSensorStates pushes the sensors' live state on an MQTT
 // (re)connect. A keypad has no state; nor does a door or motion sensor
-// before its first report since the start: the state retained for it on
-// the broker, which Home Assistant reads back after its own restart,
-// stays.
-func republishSensorStates(ctx context.Context, sensors []camera.Sensor, publish func(context.Context, camera.Sensor) error, logger *slog.Logger) {
+// before its first report since the start, unless the previous run left one
+// that the broker may not have (known): the state retained for it on the
+// broker, which Home Assistant reads back after its own restart, stays.
+func republishSensorStates(ctx context.Context, sensors []camera.Sensor, known func(camera.Sensor) bool, publish func(context.Context, camera.Sensor) error, logger *slog.Logger) {
 	for _, s := range sensors {
 		// A keypad has no state of its own, only its battery, reachability
 		// and temperature: always republished, or Home Assistant
 		// shows them unknown until its battery level changes, which is never.
-		if s.Type != "KPD" && !s.StateKnown() {
+		if s.Type != "KPD" && !known(s) {
 			continue
 		}
 		if err := publish(ctx, s); err != nil {
@@ -1029,7 +1079,6 @@ func forwardEvents(
 	pubs []publisher.Publisher,
 	webSrv *web.Server,
 	alarmEngine *alarm.Engine,
-	store *config.Store,
 	dispatchCmd func(cmd string, source alarm.Source),
 	onSirenState func(state string),
 	logger *slog.Logger,
@@ -1065,6 +1114,17 @@ func forwardEvents(
 				dispatchCmd(action, alarm.SourceLocal)
 			} else {
 				logSensorEvent(logger, evt, "")
+				// The alarm first, everyone else after: a broker that does not
+				// answer must not hold the siren back.
+				if evt.SirenReport {
+					onSirenState(evt.Sensor.SirenState)
+				}
+				// The local engine exists in standalone mode only: in alarmo
+				// mode, Alarmo has its own trigger logic via HA.
+				if alarmEngine != nil {
+					inAlarm := sensorInAlarm(evt.Sensor)
+					alarmEngine.HandleSensorEvent(evt.SensorID, evt.Sensor.Type, inAlarm)
+				}
 				// Publish to MQTT/HomeKit regardless of alarm mode — sensors are
 				// always exposed as binary_sensors so Alarmo (or any other
 				// consumer) can react to them.
@@ -1076,15 +1136,6 @@ func forwardEvents(
 				// Push the single-sensor update to SSE clients (no MCU call).
 				if webSrv != nil {
 					webSrv.PublishEvent("sensor", evt.Sensor)
-				}
-				if evt.SirenReport {
-					onSirenState(evt.Sensor.SirenState)
-				}
-				// Only feed the local alarm engine in standalone mode.
-				// In alarmo mode, Alarmo has its own trigger logic via HA.
-				if alarmEngine != nil && store.Get().AlarmMode() == "standalone" {
-					inAlarm := sensorInAlarm(evt.Sensor)
-					alarmEngine.HandleSensorEvent(evt.SensorID, evt.Sensor.Type, inAlarm)
 				}
 			}
 		case <-sig:

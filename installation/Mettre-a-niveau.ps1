@@ -1,4 +1,4 @@
-﻿# Mettre-a-niveau.ps1 : depuis Windows, passe une camera Qiara qui fait deja tourner OpenQiara a OpenQIARA Claude V19
+﻿# Mettre-a-niveau.ps1 : depuis Windows, passe une camera Qiara qui fait deja tourner OpenQiara a OpenQIARA Claude V20
 # et QIARA Plus v10, par SSH. Lance mettre-a-niveau.sh dans WSL (le meme outil que sous Linux et macOS).
 # Prerequis : WSL avec une distribution (wsl --install), la cle SSH de CLE_SSH_PUBLIQUE autorisee sur la camera.
 # La cle privee (meme nom sans .pub) est copiee le temps de l'operation dans WSL, avec les droits qu'exige ssh,
@@ -32,7 +32,7 @@ function Chemin-Refuse($chemin) { "WSL ne sait pas lire ce chemin : $chemin. S'i
 $distros = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
   ForEach-Object { (Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue).DistributionName } | Where-Object { $_ })
 if ($distros.Count -eq 0) { Arret "WSL ou sa distribution absent : « wsl --install -d Ubuntu », redemarrer, ouvrir Ubuntu une fois pour creer le compte, puis relancer" }
-if (-not (Test-Path $Configuration)) { Arret "configuration introuvable : $Configuration" }
+if (-not (Test-Path -LiteralPath $Configuration)) { Arret "configuration introuvable : $Configuration" }
 # la distribution WSL par defaut doit savoir lancer bash : celle de Docker Desktop ne le sait pas, et l'erreur qui
 # suivait ne le disait pas
 & wsl.exe -e bash -c true | Out-Null
@@ -75,6 +75,6 @@ try {
 catch { Write-Host "ERREUR : $($_.Exception.Message)" -ForegroundColor Red; $code = 1 }
 finally {
   & wsl.exe -u root -e rm -rf $dossier
-  Remove-Item $tmp -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
 }
 if ($code -ne 0) { Arret "la mise a niveau n'a pas abouti (voir ci-dessus)" }

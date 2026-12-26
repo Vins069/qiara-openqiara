@@ -666,7 +666,7 @@
         ],
         "summary": "Lire l'état de l'alarme",
         "operationId": "getAlarm",
-        "description": "En mode `alarmo`, reflète le dernier état reçu de Home Assistant.",
+        "description": "En mode `alarmo`, reflète le dernier état reçu de Home Assistant. Mode changé mais pas encore redémarré (`restart_required`) : l'état reste celui du mode en service.",
         "responses": {
           "200": {
             "description": "État courant.",
@@ -771,7 +771,7 @@
         ],
         "summary": "Modifier la configuration MQTT",
         "operationId": "updateMQTTConfig",
-        "description": "Les champs absents ou vides restent inchangés. Le broker n'étant lu qu'au démarrage, la réponse signale qu'un redémarrage est nécessaire.",
+        "description": "Les champs absents ou vides restent inchangés. Changer `broker` demande de redonner `password` si un mot de passe est enregistré (`400` sinon). Le broker n'est lu qu'au démarrage : la réponse dit si un redémarrage est nécessaire.",
         "requestBody": {
           "required": true,
           "content": {
@@ -937,7 +937,7 @@
         ],
         "summary": "Modifier la configuration de l'alarme",
         "operationId": "updateAlarmConfig",
-        "description": "Modification partielle : seuls les champs fournis sont appliqués. Les nouveaux délais sont propagés au moteur en cours d'exécution.",
+        "description": "Modification partielle : seuls les champs fournis sont appliqués. Les nouveaux délais sont propagés au moteur en cours d'exécution. Un changement de mode attend un redémarrage (`restart_required`).",
         "requestBody": {
           "required": true,
           "content": {
@@ -954,7 +954,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ConfigUpdateResult"
+                  "$ref": "#/components/schemas/AlarmConfigUpdateResult"
                 }
               }
             }
@@ -1567,6 +1567,26 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Mode d'alarme changé, pas encore en service : redémarrer la caméra. Rien n'a été armé ; désarmer reste possible.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Ordre non transmis (alarme pas encore prête, Home Assistant injoignable). Rien n'a changé.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1768,6 +1788,16 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Demandé hors de la maison : la vidéo ne s'y donne pas, même avec le bon mot de passe (sauf `rtsp.allow_remote`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -2081,6 +2111,16 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "description": "Flux demandé par la page d'un autre site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -2136,6 +2176,16 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Demandé hors de la maison : la vidéo ne s'y donne pas, même avec le bon mot de passe (sauf `rtsp.allow_remote`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "503": {
             "description": "Aucune image en 10 s (clapet fermé).",
@@ -2209,6 +2259,16 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Demandé hors de la maison : la vidéo ne s'y donne pas, même avec le bon mot de passe (sauf `rtsp.allow_remote`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "503": {
             "description": "Aucune image en 10 s (clapet fermé).",
@@ -2475,6 +2535,10 @@
           "timer_remaining": {
             "type": "integer",
             "description": "Secondes restantes sur le délai en cours (`arming` ou `pending`)."
+          },
+          "restart_required": {
+            "type": "boolean",
+            "description": "Présent et `true` quand le mode d'alarme réglé attend un redémarrage : la caméra ne s'arme pas d'ici là."
           }
         }
       },
@@ -2769,6 +2833,11 @@
             "minimum": 1,
             "maximum": 510,
             "description": "Durée de l'alarme, comptée par la sirène par pas de 2 s (510 s au plus). Le test plein volume, lui, s'arrête à 63 s."
+          },
+          "restart_required": {
+            "type": "boolean",
+            "readOnly": true,
+            "description": "`true` tant que le mode réglé n'est pas celui en service : la caméra refuse d'armer d'ici au redémarrage."
           }
         }
       },
@@ -3074,7 +3143,8 @@
         "properties": {
           "label": {
             "type": "string",
-            "description": "Nom affiché. Renommer republie la découverte MQTT."
+            "description": "Nom affiché, 64 caractères affichables au plus. Renommer republie la découverte MQTT.",
+            "maxLength": 64
           },
           "night_allowed": {
             "type": "boolean",
@@ -3208,7 +3278,7 @@
       },
       "ConfigUpdateRebootResult": {
         "type": "object",
-        "description": "Réglages enregistrés. Le broker n'étant lu qu'au démarrage, ils ne prendront effet qu'après un redémarrage de la caméra.",
+        "description": "Réglages enregistrés. Le broker n'étant lu qu'au démarrage, un réglage changé ne prend effet qu'après un redémarrage de la caméra.",
         "required": [
           "ok",
           "reboot_required"
@@ -3220,7 +3290,7 @@
           },
           "reboot_required": {
             "type": "boolean",
-            "description": "Toujours `true` dans une réponse de succès."
+            "description": "`true` si les réglages enregistrés diffèrent de ceux en service."
           }
         }
       },
@@ -3423,6 +3493,24 @@
           "video_seq": {
             "type": "integer",
             "description": "Version signée installée dont le flux vidéo n'est pas encore constaté (contrôle à l'ouverture du cache ; sans flux, retour à la version précédente)."
+          }
+        }
+      },
+      "AlarmConfigUpdateResult": {
+        "type": "object",
+        "description": "Réglages enregistrés. Les délais s'appliquent tout de suite, un changement de mode au redémarrage suivant.",
+        "required": [
+          "ok",
+          "restart_required"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Toujours `true` dans une réponse de succès."
+          },
+          "restart_required": {
+            "type": "boolean",
+            "description": "`true` si le mode réglé n'est pas celui en service : la caméra refuse d'armer d'ici au redémarrage."
           }
         }
       }

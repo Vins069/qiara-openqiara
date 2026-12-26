@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"os/exec"
-	"strings"
 	"time"
 
 	"github.com/caligone/openqiara/internal/fbxbus"
@@ -19,8 +17,8 @@ import (
 // The vendor's daemon must stop first: hlcamd talks to it directly (p2p)
 // as long as it lives, even once the name is ours.
 func serveEventCollector(ctx context.Context, d *hlevents.Dispatcher, logger *slog.Logger) {
-	if out, err := exec.Command("fbxupstartctl", "stop", "hl-event-collectd").CombinedOutput(); err != nil {
-		logger.Warn("fbxbus: stopping hl_event_collectd failed", "error", err, "output", strings.TrimSpace(string(out)))
+	if err := upstart("stop", "hl-event-collectd"); err != nil {
+		logger.Warn("fbxbus: stopping hl_event_collectd failed", "error", err)
 	}
 	// The handlers must not block the bus: the dispatcher publishes to
 	// MQTT, so it runs on its own goroutine.

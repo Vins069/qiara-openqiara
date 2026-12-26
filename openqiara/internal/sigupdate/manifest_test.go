@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -176,15 +177,30 @@ func TestProductionKeyPresent(t *testing.T) {
 	t.Log("aucune clé de production gravée : mise à jour signée désactivée (SIGUPDATE_REQUIRE_PROD_KEY=1 pour exiger la clé)")
 }
 
-// La clé gravée est bien celle de Vincent (empreinte relevée à sa création, 21/11/2026) : une
-// modification accidentelle de keys.go, ou une clé ajoutée par erreur, se voit ici.
-func TestProductionKeyIsVincents(t *testing.T) {
-	keys := Keys()
-	if len(keys) != 1 || len(ProductionKeys) != 1 {
-		t.Fatalf("%d clé(s) gravée(s), %d lue(s) : une seule attendue (Vincent)", len(ProductionKeys), len(keys))
+// Les clés gravées sont exactement les deux de Vincent, par leur empreinte relevée à leur création : la
+// principale (21/11/2026) et celle de secours (25/12/2026, V20, X-05). Une modification accidentelle de
+// keys.go, ou une clé ajoutée par erreur, se voit ici.
+func TestProductionKeysAreVincents(t *testing.T) {
+	want := []string{"5393667379ec8291", "9113b4e61a129320"}
+	var got []string
+	for _, k := range Keys() {
+		h := sha256.Sum256(k)
+		got = append(got, hex.EncodeToString(h[:8]))
 	}
-	h := sha256.Sum256(keys[0])
-	if got := hex.EncodeToString(h[:8]); got != "5393667379ec8291" {
-		t.Fatalf("empreinte de la clé gravée %s, attendue 5393667379ec8291", got)
+	if !slices.Equal(got, want) || len(ProductionKeys) != len(want) {
+		t.Fatalf("empreintes des clés gravées %q (%d lignes), attendu %q", got, len(ProductionKeys), want)
+	}
+}
+
+// Le dépôt est public : keys.go ne dit ni qui garde une clé privée, ni où (X-18).
+func TestKeysFileDoesNotTellWhereThePrivateKeysAre(t *testing.T) {
+	b, err := os.ReadFile("keys.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mot := range []string{"Beelink", "Vincent", "Vins069", "ordinateur", " PC", " poste"} {
+		if strings.Contains(string(b), mot) {
+			t.Errorf("keys.go contient %q", mot)
+		}
 	}
 }

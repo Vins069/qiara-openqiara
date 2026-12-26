@@ -7,6 +7,9 @@
 #   MQTT_USER=openqiara MQTT_PASS=changeme \
 #   HOMEKIT_PIN=00102003 \
 #   ./scripts/configure.sh
+#
+# ATTENTION : script du projet OpenQiara d'origine. Sur une camera installee par OpenQIARA Claude, il effacerait ses reglages (video H.265, alarme) et activerait HomeKit :
+# il refuse alors de continuer. Outil a utiliser : la page web de la camera, ou /media/oqc/reglage.sh.
 
 set -euo pipefail
 
@@ -18,6 +21,14 @@ MQTT_PASS="${MQTT_PASS:-}"
 HOMEKIT_PIN="${HOMEKIT_PIN:-00102003}"
 
 SSH_CMD="ssh -i ${SSH_KEY} root@${CAM_HOST}"
+
+# Camera installee par OpenQIARA Claude : refus (S-17).
+if ! dist=$($SSH_CMD 'if [ -e /data/qp/qp-guard ] || [ -e /media/oqc/installer.sh ]; then echo oui; else echo non; fi'); then
+	echo "ERREUR : camera $CAM_HOST injoignable par SSH : rien n'a ete change." >&2; exit 1
+fi
+if [ "$dist" != non ]; then
+	echo "ERREUR : cette camera a ete installee par OpenQIARA Claude. Ce script du projet d'origine effacerait ses reglages (video H.265, alarme) et activerait HomeKit. Rien n'a ete change. Pour changer un reglage : la page web de la camera, ou sh /media/oqc/reglage.sh sur la camera." >&2; exit 1
+fi
 
 echo "==> Writing openqiara.json to camera ${CAM_HOST}..."
 

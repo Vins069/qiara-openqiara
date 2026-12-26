@@ -28,7 +28,17 @@ const (
 	DefaultInterval = 12 * time.Hour
 	MaxInterval     = 7 * 24 * time.Hour
 	FirstDelay      = 15 * time.Minute // laisse passer l'essai d'une version installée (180 s) avant de relire
-	reserveBytes    = 16 << 20
+	// Version annoncée mais en attente (alarme armée, essai en cours…), et dépôt injoignable : on
+	// n'attend pas l'intervalle entier. Armée la nuit et pendant le travail, une caméra qui ne regardait
+	// que toutes les 12 h pouvait ne jamais rien installer (G-07).
+	RetryWaiting = 30 * time.Minute
+	RetryNetwork = time.Hour
+	quickTries   = 3 // téléchargements repris à ce rythme pour une même version, ensuite l'intervalle réglé : la carte SD s'use
+	reserveBytes = 16 << 20
+
+	// MaxSeqJump : plus grand saut de numéro accepté d'un manifeste signé (oqsign, lui, demande une
+	// confirmation dès 10).
+	MaxSeqJump = 1000
 )
 
 // RepoRe : « propriétaire/dépôt » GitHub.
@@ -65,6 +75,7 @@ type Updater struct {
 	WithdrawOrder func() bool
 	FreeSpace     func(dir string) (uint64, error)
 	Now           func() time.Time
+	After         func(time.Duration) <-chan time.Time // attente entre deux vérifications ; défaut : time.After
 	Log           *slog.Logger
 
 	// Contrôle du flux vidéo (video.go). VideoProbe nil : aucun contrôle. ShutterOpen nil : cache
@@ -90,7 +101,12 @@ type Updater struct {
 
 	chk    sync.Mutex // une vérification à la fois, tenue pendant tout le réseau
 	st     State      // état de travail, sous chk
+	saved  State      // le dernier écrit par ce processus, sous chk
 	loaded bool
+	// Téléchargements de suite de la version vue restés sans installation, et : la dernière vérification
+	// en a-t-elle fait un ? Sous chk.
+	tries   int
+	fetched bool
 
 	smu       sync.Mutex // verrou court : l'instantané lu par Status, jamais tenu pendant le réseau
 	pub       State
@@ -179,19 +195,41 @@ func (u *Updater) Run(ctx context.Context) {
 	if wait <= 0 {
 		wait = FirstDelay
 	}
+	after := u.After
+	if after == nil {
+		after = time.After
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
+		case <-after(wait):
 		}
 		s := u.Settings()
-		wait = ClampInterval(s.Every)
 		if !s.Enabled {
+			wait = ClampInterval(s.Every)
 			continue
 		}
-		u.CheckOnce(ctx)
+		wait = u.nextWait(u.CheckOnce(ctx), s.Every)
 	}
+}
+
+// nextWait : l'attente après une vérification qui a rendu code. L'intervalle réglé, sauf pour une
+// version en attente et un dépôt injoignable (RetryWaiting, RetryNetwork).
+func (u *Updater) nextWait(code string, every time.Duration) time.Duration {
+	u.chk.Lock()
+	defer u.chk.Unlock()
+	wait := ClampInterval(every)
+	if u.fetched && u.tries >= quickTries {
+		return wait
+	}
+	switch code {
+	case ResWaiting:
+		return RetryWaiting
+	case ResNetwork:
+		return RetryNetwork
+	}
+	return wait
 }
 
 // ClampInterval : 12 h par défaut, 6 h au minimum, 7 jours au maximum.
@@ -207,18 +245,33 @@ func ClampInterval(d time.Duration) time.Duration {
 	return d
 }
 
+// save écrit l'état sur la carte. Sous chk.
+func (u *Updater) save() {
+	if err := saveState(u.StatePath, u.st); err != nil {
+		u.logger().Warn("mise à jour signée : état non enregistré", "error", err)
+		return
+	}
+	u.saved = u.st
+}
+
 // note enregistre le résultat d'une vérification. Appelé sous chk.
 func (u *Updater) note(code, msg string, checked bool) string {
 	if checked {
 		u.st.LastCheck = u.now()
 	}
 	u.st.Result, u.st.Message = code, msg
-	if err := saveState(u.StatePath, u.st); err != nil {
-		u.logger().Warn("mise à jour signée : état non enregistré", "error", err)
+	lvl := slog.LevelInfo
+	// Une version peut attendre des semaines, regardée toutes les 30 min : le même résultat n'est écrit
+	// sur la carte et au journal qu'une fois par MinInterval.
+	same := u.saved
+	same.LastCheck = u.st.LastCheck
+	if same == u.st && u.st.LastCheck.Sub(u.saved.LastCheck).Abs() < MinInterval {
+		lvl = slog.LevelDebug
+	} else {
+		u.save()
 	}
 	u.publish()
-	lvl := slog.LevelInfo
-	if code == ResError || code == ResSignature || code == ResRolledBack {
+	if lvl == slog.LevelInfo && (code == ResError || code == ResSignature || code == ResRolledBack) {
 		lvl = slog.LevelWarn
 	}
 	u.logger().Log(context.Background(), lvl, "mise à jour signée", "résultat", code, "message", msg)
@@ -263,16 +316,12 @@ func (u *Updater) reconcileRunning(trial bool) {
 	case trial:
 	case u.RunningSeq > u.st.InstalledSeq:
 		u.st.InstalledSeq = u.RunningSeq
-		if err := saveState(u.StatePath, u.st); err != nil {
-			u.logger().Warn("mise à jour signée : état non enregistré", "error", err)
-		}
+		u.save()
 		u.publish()
 	case u.RunningSeq < u.st.InstalledSeq && u.st.InstalledSeq <= u.st.FailedSeq:
 		// déjà notée en échec, et expliquée (flux vidéo absent : video.go) : on garde ce message
 		u.st.InstalledSeq = u.RunningSeq
-		if err := saveState(u.StatePath, u.st); err != nil {
-			u.logger().Warn("mise à jour signée : état non enregistré", "error", err)
-		}
+		u.save()
 		u.publish()
 	case u.RunningSeq < u.st.InstalledSeq:
 		gone := u.st.InstalledSeq
@@ -292,9 +341,7 @@ func (u *Updater) reconcileVideo() {
 		return
 	}
 	u.st.VideoSeq = 0
-	if err := saveState(u.StatePath, u.st); err != nil {
-		u.logger().Warn("mise à jour signée : état non enregistré", "error", err)
-	}
+	u.save()
 	u.publish()
 }
 
@@ -309,6 +356,7 @@ func (u *Updater) CheckOnce(ctx context.Context) string {
 	defer u.chk.Unlock()
 	u.load()
 	u.reconcile()
+	u.fetched = false
 	set := u.Settings()
 	if len(u.Keys) == 0 {
 		return u.note(ResNoKey, ErrNoKeys.Error(), false)
@@ -360,6 +408,14 @@ func (u *Updater) CheckOnce(ctx context.Context) string {
 	if m.Seq < u.st.HighSeq {
 		return u.note(ResRefused, fmt.Sprintf("manifeste plus ancien (seq %d) que celui déjà vu (seq %d) : retour arrière refusé", m.Seq, u.st.HighSeq), true)
 	}
+	// Un numéro signé par erreur bien trop grand ne doit pas être mémorisé : tous les suivants seraient
+	// refusés comme plus anciens (X-17).
+	if last := max(u.RunningSeq, u.st.HighSeq); m.Seq-last > MaxSeqJump {
+		return u.note(ResRefused, fmt.Sprintf("numéro invraisemblable (seq %d, dernier connu %d) : ignoré, la prochaine version au bon numéro sera acceptée", m.Seq, last), true)
+	}
+	if m.Seq != u.st.SeenSeq {
+		u.tries = 0
+	}
 	u.st.HighSeq, u.st.SeenSeq, u.st.SeenVersion = m.Seq, m.Seq, m.Version
 	switch {
 	case m.Seq <= u.RunningSeq:
@@ -410,6 +466,8 @@ func (u *Updater) CheckOnce(ctx context.Context) string {
 	part := final + ".part"
 	defer os.Remove(part)
 	defer os.Remove(final)
+	u.fetched = true
+	u.tries++
 	if err := u.download(ctx, base+m.Asset, m, part); err != nil {
 		return u.note(ResNetwork, "téléchargement : "+err.Error(), true)
 	}
@@ -443,9 +501,7 @@ func (u *Updater) CheckOnce(ctx context.Context) string {
 	}
 	// VideoSeq : la nouvelle version contrôlera son propre flux vidéo (video.go).
 	u.st.PendingSeq, u.st.PendingSHA, u.st.PendingAt, u.st.VideoSeq = m.Seq, m.SHA256, u.now(), m.Seq
-	if err := saveState(u.StatePath, u.st); err != nil {
-		u.logger().Warn("mise à jour signée : état non enregistré", "error", err)
-	}
+	u.save()
 	if err := u.Restart(); err != nil {
 		u.undo(ctx)
 		u.clearPending()

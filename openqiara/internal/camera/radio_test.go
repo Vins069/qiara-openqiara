@@ -681,9 +681,11 @@ func TestNightVisionShutter(t *testing.T) {
 	if err := c.SetShutter(ctx, true); err != nil {
 		t.Fatal(err)
 	}
+	c.waitShutter()
 	if err := c.SetShutter(ctx, false); err != nil {
 		t.Fatal(err)
 	}
+	c.waitShutter()
 	if len(modes) != 2 || modes[0] != config.NightModeForced || modes[1] != config.NightModeOff {
 		t.Fatalf("forced: modes = %v, want [%d %d]", modes, config.NightModeForced, config.NightModeOff)
 	}
@@ -694,6 +696,7 @@ func TestNightVisionShutter(t *testing.T) {
 	if err := c.SetShutter(ctx, true); err != nil {
 		t.Fatal(err)
 	}
+	c.waitShutter()
 	if len(modes) != 1 || modes[0] != config.NightModeAuto {
 		t.Fatalf("auto: modes = %v, want [%d]", modes, config.NightModeAuto)
 	}
@@ -704,11 +707,13 @@ func TestNightVisionShutter(t *testing.T) {
 	if err := c.SetShutter(ctx, true); err != nil { // sets the open flag
 		t.Fatal(err)
 	}
+	c.waitShutter()
 	modes = nil
 	set("off")
 	if err := c.ApplyNightVision(ctx); err != nil {
 		t.Fatal(err)
 	}
+	c.waitShutter()
 	if len(modes) != 1 || modes[0] != config.NightModeOff {
 		t.Fatalf("apply while open: modes = %v", modes)
 	}
@@ -716,11 +721,13 @@ func TestNightVisionShutter(t *testing.T) {
 	if err := c.SetShutter(ctx, false); err != nil { // sets the closed flag
 		t.Fatal(err)
 	}
+	c.waitShutter()
 	modes = nil
 	set("forced")
 	if err := c.ApplyNightVision(ctx); err != nil {
 		t.Fatal(err)
 	}
+	c.waitShutter()
 	if len(modes) != 0 {
 		t.Fatalf("apply while closed should do nothing: modes = %v", modes)
 	}
@@ -763,6 +770,7 @@ func TestNightVisionCloseRace(t *testing.T) {
 		go func() { defer wg.Done(); _ = c.SetShutter(ctx, false) }()
 		go func() { defer wg.Done(); _ = c.ApplyNightVision(ctx) }()
 		wg.Wait()
+		c.waitShutter()
 		mu.Lock()
 		got := last
 		mu.Unlock()

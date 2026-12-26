@@ -131,7 +131,10 @@ func (r *HlcamdResumer) callResume(ctx context.Context, reason string) bool {
 	defer r.inflight.Store(false)
 	r.lastCall.Store(now)
 
-	_, sent, err := r.order(ctx, "resume_streams", true)
+	// Le dernier lecteur qui part annule ctx : l'ordre commencé va quand même à
+	// son terme (busTimeout au plus), au lieu de tuer fbxbusctl au milieu
+	// (« signal: killed », 24/12/2026).
+	_, sent, err := r.order(context.WithoutCancel(ctx), "resume_streams", true)
 	if !sent {
 		return false // the shutter closed meanwhile
 	}
@@ -143,13 +146,27 @@ func (r *HlcamdResumer) callResume(ctx context.Context, reason string) bool {
 	return true
 }
 
-// Shutter follows the privacy shutter: closed, hlcamd's streams are paused,
-// its vision analysis with them (about 85 % of a core down to 5 %, measured
-// 2026-10-10, #50), and nothing resumes them until it opens. hlcamd stays
-// alive for watchdog_mcu. Also called at start: hlcamd starts paused, and
-// may not be on fbxbus yet, hence the retries.
+// SetOpen says where the privacy shutter is. Closed, nothing resumes the
+// streams from this moment on, whether hlcamd has been told or not.
+func (r *HlcamdResumer) SetOpen(open bool) { r.closed.Store(!open) }
+
+// Shutter is SetOpen then Follow.
 func (r *HlcamdResumer) Shutter(ctx context.Context, open bool) {
-	r.closed.Store(!open)
+	r.SetOpen(open)
+	r.Follow(ctx)
+}
+
+// followRetry spaces the tries of Follow.
+const followRetry = 5 * time.Second
+
+// Follow has hlcamd follow the privacy shutter: closed, its streams are
+// paused, its vision analysis with them (about 85 % of a core down to 5 %,
+// measured 2026-10-10, #50), and nothing resumes them until it opens. hlcamd
+// stays alive for watchdog_mcu. Also called at start: hlcamd starts paused,
+// and may not be on fbxbus yet, hence the retries. It gives up as soon as the
+// shutter moves again: whoever moved it calls Follow too.
+func (r *HlcamdResumer) Follow(ctx context.Context) {
+	open := !r.closed.Load()
 	method := "resume_streams"
 	if !open {
 		method = "pause_streams"
@@ -167,10 +184,15 @@ func (r *HlcamdResumer) Shutter(ctx context.Context, open bool) {
 			r.log.Warn("hlcamd "+method+" failed", "error", err, "output", strings.TrimSpace(string(out)))
 			return
 		}
-		select {
-		case <-time.After(5 * time.Second):
-		case <-ctx.Done():
-			return
+		for end := time.Now().Add(followRetry); time.Now().Before(end); {
+			select {
+			case <-time.After(followRetry / 25):
+			case <-ctx.Done():
+				return
+			}
+			if r.closed.Load() == open {
+				return
+			}
 		}
 	}
 }

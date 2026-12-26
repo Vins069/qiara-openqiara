@@ -193,4 +193,4 @@ automation:
             /data occupée à {{ states('sensor.openqiara_camera_donnees_occupees') }} %,
             carte SD (/media) à {{ states('sensor.openqiara_camera_carte_sd_occupee') }} %.
             Une carte SD très occupée contient en général les anciens enregistrements de l'application Qiara :
-            l'outil de mise à niveau propose de les effacer (voir « La carte SD est presque pleine » dans le README).
+            l'outil de mise à niveau propose de les effacer (voir « Carte presque pleine » dans LISEZ-MOI.md).

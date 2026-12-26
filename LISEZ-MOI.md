@@ -1,4 +1,4 @@
-# OpenQIARA Claude V19 et QIARA Plus v10
+# OpenQIARA Claude V20 et QIARA Plus v10
 
 Distribution prête à l'emploi d'[OpenQiara](https://github.com/Caligone/openqiara) pour les caméras Qiara (modèle rond à cache, « HOMELABCAM ») reliées à Home Assistant. Elle s'installe en copiant un paquet sur la carte microSD de la caméra, ou par SSH sur une caméra qui fait déjà tourner OpenQiara. La caméra termine ensuite l'installation seule, puis rédige un rapport.
 
@@ -10,6 +10,16 @@ Par rapport à OpenQiara v0.1.0-rc.23, elle apporte :
 - **une meilleure résistance** aux coupures du Wi-Fi et de l'alimentation ;
 - **QIARA Plus**, une couche de fiabilité : lanceur à quatre emplacements (factory, prev, good, new), surveillant, mise à jour avec essai puis retour arrière automatique.
 
+**Nouveau dans la V20** (par rapport à la V19) :
+
+- **alarme** : la sirène reçoit l'ordre d'abord. En mode Alarmo, un ordre donné pendant une coupure avec Home Assistant est oublié et signalé, jamais envoyé en retard ; en mode Autonome, le clavier et la sirène marchent sans Home Assistant. Au retour : l'état du moment de chaque détecteur (une porte encore ouverte peut faire sonner Alarmo armé) et un avis daté des changements. Sabotage, urgence et redémarrage d'un capteur ne sont plus renvoyés en retard : ils sont dans cet avis (une automatisation qui sonne sur « urgence » ne sonnera donc pas si Home Assistant était injoignable). Risque connu : si la caméra redémarre pendant une coupure, une porte refermée pendant ce redémarrage est annoncée ouverte à tort au retour, et Alarmo armé peut sonner ; c'est corrigé dès que le détecteur parle à nouveau. Exception : après un long débranchement, tant qu'elle n'a pas l'heure, un état plus ancien peut aussi être redit, et Alarmo armé peut sonner. Après un changement de mode (autonome ou Alarmo), l'ancien mode reste en service jusqu'au redémarrage : une maison armée reste surveillée, et la page refuse d'armer ;
+- **la vidéo, en RTSP comme dans la page, est réservée à la maison ou à un VPN**, même avec un mot de passe. Pour l'ouvrir exprès : `"allow_remote": true` dans la partie `rtsp` de `/data/openqiara.json`, puis redémarrer. Ce réglage ouvre à tout Internet la vidéo RTSP, sans mot de passe, et aussi celle de la page, qui garde son mot de passe ;
+- **page** : elle ne s'affiche plus dans le cadre d'une autre page, comme une carte « page web » de Home Assistant (pour l'autoriser : `"allow_framing": true` dans la partie `web` du même fichier, puis redémarrer). Sans mot de passe, une adresse extérieure voit une connexion coupée, sans message. Après cinq mots de passe faux, chaque essai attend une seconde, sans jamais bloquer. Changer l'adresse du courtier MQTT demande de retaper son mot de passe ;
+- **mise à niveau par SSH** : un script de démarrage personnel est gardé ; pas de redémarrage alarme armée pendant 24 heures au plus ; trois essais au plus ;
+- **Home Assistant** : nouveau fichier `openqiara_claude_v20_alertes.yaml`, à copier à la main (§ 3).
+
+Le flux vidéo ne change pas. Une caméra sous V17, V18 ou V19 passe à la V20 d'elle-même : sa version actuelle regarde toutes les 12 heures. Il faut à ce moment-là QIARA Plus, la mise à jour signée active, l'alarme désarmée, environ 46 Mo libres sur `/media` et, cache ouvert, une vidéo qui fonctionne. Si la vidéo est absente ou si la carte est pleine, utiliser `mettre-a-niveau.sh` (§ 2 b).
+
 **Nouveau dans la V19** (par rapport à la V18) :
 
 - **vidéo relancée par la caméra, sans redémarrage** : si le programme vidéo du constructeur (`hlcamd`) manque depuis une minute, OpenQiara le relance avec le même codec et les mêmes réglages. Jamais pendant les six premières minutes après l'allumage. Trois relances par heure au plus, puis QIARA Plus prend le relais comme avant. Sur une caméra dont le `boot.sh` a été modifié, seule une vidéo qui a tourné au moins six minutes depuis l'allumage est relancée. Pour arrêter la vidéo à la main : `touch /tmp/hlcamd.arret` avant d'arrêter `hlcamd` (voir § 4) ;
@@ -20,7 +30,7 @@ Par rapport à OpenQiara v0.1.0-rc.23, elle apporte :
 - **installation** : nom du Wi-Fi contrôlé, diagnostic et correction de la carte, ménage des anciens enregistrements de l'application Qiara proposé (`/media/720p`), jamais fait sans une réponse « o » ;
 - **mise à niveau par SSH** : elle lit l'état de l'alarme et s'arrête si elle est armée ; carte pleine, elle propose le ménage avant de refuser ; son rapport dit la version réellement en service.
 
-Le flux vidéo ne change pas. Une caméra sous V17 ou V18 passe à la V19 d'elle-même à la vérification suivante. Il faut QIARA Plus, la mise à jour signée active, l'alarme désarmée, environ 46 Mo libres sur `/media` et, cache ouvert, une vidéo qui fonctionne. Si la vidéo est absente ou si la carte est pleine, utiliser `mettre-a-niveau.sh` (§ 2 b).
+Le flux vidéo ne change pas.
 
 **Nouveau dans la V18** (par rapport à la V17) :
 
@@ -122,10 +132,12 @@ Déroulement :
 1. contrôles, sans rien écrire. L'outil lit l'état de l'alarme : armée, il s'arrête et l'explique. Si l'alarme est gérée par Alarmo et que la page a un mot de passe, il ne peut pas lire l'état : il le dit, et c'est à vous de vérifier ;
 2. sauvegarde de `openqiara.json`, `boot.sh` et `post_boot.sh` dans `sauvegarde-camera-<date>/`, sur l'ordinateur. Garder ce dossier ;
 3. dépôt du paquet sur la caméra, empreintes vérifiées ;
-4. `boot.sh` remplacé par celui de la V19, même s'il avait été modifié. Le script précédent reste sur la caméra : `/data/boot.sh.precedent` ;
+4. un `boot.sh` d'origine est remplacé par celui de la V20, l'ancien gardé dans `/data/boot.sh.precedent`. Un `boot.sh` personnel est gardé : il n'est remplacé que sur un « o » à une question à part (jamais avec `--oui`), et sa copie reste dans `/data/boot.sh.personnel-…` ;
 5. installation par la caméra, un redémarrage, puis le rapport, que l'outil affiche.
 
-Une version plus ancienne de QIARA Plus est mise à jour, ses emplacements et ses réglages gardés. Sans QIARA Plus (`QIARA_PLUS=non`), si la V19 ne tient pas en marche, l'installeur remet le programme d'origine.
+Avant de redémarrer, la caméra attend que l'alarme soit désarmée ; au bout de 24 heures, elle redémarre quand même. Après trois installations en échec, elle ne réessaie plus seule : relancer l'outil. Avec `--oui`, un état de l'alarme illisible arrête l'outil sans rien écrire.
+
+Une version plus ancienne de QIARA Plus est mise à jour, ses emplacements et ses réglages gardés. Sans QIARA Plus (`QIARA_PLUS=non`), si la V20 ne tient pas en marche, l'installeur remet le programme d'origine.
 
 Un codec ou un débit déjà choisi sur la caméra est gardé : la configuration ne s'applique qu'à ce qui n'a jamais été réglé. Pour changer ensuite, voir `reglage.sh` plus bas.
 
@@ -140,16 +152,18 @@ ssh root@<caméra> 'pidof hls || find /media/720p -mindepth 1 -maxdepth 1 -exec 
 ## 3. Home Assistant
 
 - **Entités** : elles apparaissent seules, par MQTT, sous l'appareil « OpenQiara Caméra », avec un appareil par capteur.
-- **Alertes** : copier les trois fichiers de `home-assistant/packages/` dans `/config/packages/` : `openqiara_claude_v16.yaml`, `openqiara_claude_v17_mise_a_jour_signee.yaml` et `openqiara_claude_v19_alertes.yaml` (retirer `openqiara_claude_v15.yaml` s'il y est : les identifiants des automatisations ne portent plus de numéro de version). Le troisième est nouveau en V19 : mise à jour désactivée, aucune vérification depuis 3 jours, horloge pas à l'heure, page sans mot de passe ; chaque alerte s'efface seule, et celle qui ne vous concerne pas se désactive dans Paramètres, Automatisations. Le premier contient 8 automatisations : caméra hors ligne (et retour), aucune image servie parce que le codec diffère du réglage (et retour), détecteur de mouvement remis à zéro après un redémarrage de la caméra (sa « fin de mouvement » peut se perdre si la caméra redémarre pendant une détection), redémarrage par QIARA Plus, mise à jour en essai trop longue, carte presque pleine. Le mode d'emploi est en tête du fichier.
+- **Qui tient l'alarme** : page de la caméra, Configuration, « Alarme », « Mode », puis redémarrer. « Autonome » (réglage de départ) : la caméra décide, Home Assistant affiche « OpenQiara Alarm ». « Alarmo » : Alarmo décide ; recopier ses délais sur la page. Avec Alarmo installé et le mode « Autonome », deux alarmes vivent côte à côte. La caméra envoie ses ordres à Alarmo sans code.
+- **Codes du clavier** : page de la caméra, onglet « Alarme », « Codes clavier (KPD) ».
+- **Alertes** : copier les quatre fichiers de `home-assistant/packages/` dans `/config/packages/` : `openqiara_claude_v16.yaml`, `openqiara_claude_v17_mise_a_jour_signee.yaml`, `openqiara_claude_v19_alertes.yaml` et `openqiara_claude_v20_alertes.yaml` (retirer `openqiara_claude_v15.yaml` s'il y est : les identifiants des automatisations ne portent plus de numéro de version). Le troisième est nouveau en V19 : mise à jour désactivée, aucune vérification depuis 3 jours, horloge pas à l'heure, page sans mot de passe ; chaque alerte s'efface seule, et celle qui ne vous concerne pas se désactive dans Paramètres, Automatisations. Le quatrième, nouveau en V20 : vidéo sans image, mise à jour en attente depuis 3 jours, changements pendant une coupure, ordre d'alarme sans effet (les deux premières s'effacent quand tout est rétabli, les deux autres après 24 heures). La mise à jour de la caméra apporte les nouvelles entités, mais ces fichiers se copient à la main. Vérifier ensuite les identifiants (Paramètres, Appareils et services, MQTT) : une entité ajoutée par une mise à jour peut porter le nom de la pièce, et l'alerte resterait muette. Le premier contient 8 automatisations : caméra hors ligne (et retour), aucune image servie parce que le codec diffère du réglage (et retour), détecteur de mouvement remis à zéro après un redémarrage de la caméra (sa « fin de mouvement » peut se perdre si la caméra redémarre pendant une détection), redémarrage par QIARA Plus, mise à jour en essai trop longue, carte presque pleine. Le mode d'emploi est en tête du fichier.
 - **Tableau de bord** : la vue `home-assistant/tableau-de-bord-camera.yaml` regroupe l'état, les réglages d'image et la maintenance. Elle se colle dans l'éditeur YAML brut d'un tableau de bord.
 - **Image en direct** : `rtsp://<adresse de la caméra>:8554/openqiara`, à lire avec Frigate, go2rtc ou l'intégration « Caméra générique ».
-  - Le flux RTSP n'a pas de mot de passe : toute machine du réseau local peut le lire. Le couper dans l'interface web si vous ne vous en servez pas. Tant qu'aucun mot de passe n'est réglé sur la page, il est refusé aux adresses hors de la maison.
+  - Le flux RTSP n'a pas de mot de passe : toute machine du réseau local peut le lire. Il porte aussi le son de la pièce (micro de la caméra). Le couper dans l'interface web si vous ne vous en servez pas. Il n'est donné qu'à la maison ou à un VPN.
   - En H.265, la lecture dans le navigateur passe par WebRTC : Frigate 0.16.3 et plus, Home Assistant 2026.5.3 et plus, Chrome 136 et plus, applications Home Assistant.
   - Firefox ne lit pas le H.265 : prévoir une sortie transcodée en H.264 dans go2rtc.
 - **Interface web de la caméra** : `http://<adresse de la caméra>`. Choisir le mot de passe administrateur dès la fin de l'installation : onglet Configuration, « Sécurité », « Nouveau mot de passe admin » (8 caractères au moins), « Changer le mot de passe ». L'utilisateur est `admin`.
-  - Sans mot de passe, la page et la vidéo ne répondent qu'aux appareils de la maison (adresses privées, VPN de type Tailscale, réseau de la caméra). Ailleurs : refus (erreur 403) avec l'explication.
+  - Sans mot de passe, la page et la vidéo ne répondent qu'aux appareils de la maison (adresses privées, VPN de type Tailscale, réseau de la caméra). Ailleurs : connexion coupée, sans message. Un mandataire ou un tunnel installé chez vous fait passer ses visiteurs pour la maison.
   - Sans mot de passe, n'importe quel appareil de la maison peut fixer le mot de passe ou désarmer l'alarme.
-  - Avec un mot de passe, la page répond à toute adresse et le demande. Le flux RTSP est alors donné à toute adresse lui aussi : n'ouvrir aucun port de la box vers la caméra, et garder le pare-feu IPv6 de la box activé.
+  - Avec un mot de passe, la page répond à toute adresse et le demande. La vidéo, en RTSP comme dans la page, reste réservée à la maison ou à un VPN. N'ouvrir aucun port de la box vers la caméra, et garder le pare-feu IPv6 de la box activé.
 
 ## 4. Après l'installation
 
@@ -173,15 +187,15 @@ ssh root@<caméra> 'pidof hls || find /media/720p -mindepth 1 -maxdepth 1 -exec 
   - Après une mise à niveau par SSH, le script précédent est `/data/boot.sh.precedent`.
 - **Arrêter la vidéo à la main** : `touch /tmp/hlcamd.arret`, puis arrêter `hlcamd`. Tant que le fichier existe, OpenQiara ne relance rien. `rm /tmp/hlcamd.arret` y met fin. Le fichier disparaît au redémarrage. QIARA Plus ne connaît pas cette pause : après 10 minutes sans vidéo, il redémarre la caméra.
 - **Garder les sauvegardes** : `sauvegarde-carte-<date>/` et `sauvegarde-camera-<date>/` contiennent l'appairage des capteurs et la configuration. Elles contiennent aussi vos mots de passe : ne pas les partager.
-- **Clavier avec Alarmo** : le code du clavier se dépose avec `PUT http://<caméra>/api/v1/kpd/codes` et la charge `{"codes": [{"password": "1234", "label": "Alarmo"}]}` (identifiant `admin`). L'ancien chemin `/api/v1/kpd/code` de la V15 n'existe plus : adapter la commande REST de Home Assistant si vous l'utilisiez.
+- **Clavier avec Alarmo** : les codes se saisissent sur la page de la caméra, onglet « Alarme » (§ 3). L'ancien chemin `/api/v1/kpd/code` de la V15 n'existe plus : adapter la commande REST de Home Assistant si vous l'utilisiez.
 
 ## Ce qui change sur la caméra
 
 | Partition | Modification |
 |---|---|
 | Système (p1) | `rcS.real` lance `/data/boot.sh` et garde le journal ext4 de /data (les mêmes correctifs que l'outil du projet OpenQiara). Si demandé, les fiches de démarrage de 9 services du cloud Qiara perdent leurs déclencheurs, avec une copie de sécurité. |
-| /data (p2) | Version compacte d'OpenQIARA Claude V19 (4 Mo, secours « factory »), boot.sh, configuration, Wi-Fi, clé SSH, post_boot.sh, QIARA Plus, fichiers du constructeur repris. Copies de l'ancien script de démarrage : `boot.sh.avant-v16`, `boot.sh.precedent` (mise à niveau par SSH), `boot.sh.avant-v19` (réglage de la page). |
-| /media (p3) | `/media/oqc` (installeur, rapport, outils, sauvegardes) et `/media/qp` (emplacements good, prev et new de QIARA Plus, dont la version complète d'OpenQIARA Claude V19 en service). |
+| /data (p2) | Version compacte d'OpenQIARA Claude V20 (4 Mo, secours « factory »), boot.sh, configuration, Wi-Fi, clé SSH, post_boot.sh, QIARA Plus, fichiers du constructeur repris. Copies de l'ancien script de démarrage : `boot.sh.avant-v16`, `boot.sh.precedent` et `boot.sh.personnel-…` (mise à niveau par SSH), `boot.sh.avant-v19` (réglage de la page). |
+| /media (p3) | `/media/oqc` (installeur, rapport, outils, sauvegardes) et `/media/qp` (emplacements good, prev et new de QIARA Plus, dont la version complète d'OpenQIARA Claude V20 en service). |
 
 ## Ce qui sort de votre réseau
 
@@ -189,8 +203,8 @@ La caméra n'envoie ni image ni donnée hors de votre réseau : la vidéo et les
 
 - la mise à l'heure (service NTP du constructeur) ;
 - la résolution de noms (DNS) : le serveur 8.8.8.8 est donné au relais DNS de la caméra ;
-- la mise à jour signée : toutes les 12 h, la caméra lit le fichier `update.json` de la dernière release du dépôt GitHub réglé (`github.com`, avec les redirections vers `*.github.com`, en HTTPS), sans rien envoyer de votre installation ; le téléchargement d'une version (15 Mo) n'a lieu que si une version signée plus récente existe. Pour l'interdire : page, « Installation automatique », « Désactivée », ou `PUT /api/v1/update/signed` avec `{"enabled":false}` ;
-- le service VPN du constructeur (myriadvpn), gardé parce que son chien de garde matériel en dépend, peut encore tenter de joindre les serveurs Qiara arrêtés.
+- la mise à jour signée : toutes les 12 h (toutes les 30 minutes tant qu'une version attend), la caméra lit le fichier `update.json` de la dernière release du dépôt GitHub réglé (`github.com`, avec les redirections vers `*.github.com`, en HTTPS), sans rien envoyer de votre installation ; le téléchargement d'une version (15 Mo) n'a lieu que si une version signée plus récente existe. Pour l'interdire : page, « Installation automatique », « Désactivée », ou `PUT /api/v1/update/signed` avec `{"enabled":false}` ;
+- au démarrage seulement, le service VPN d'origine du constructeur (myriadvpn) peut tenter de joindre les serveurs Qiara arrêtés, avant qu'OpenQiara ne l'arrête.
 
 Depuis la V19, la page de la caméra n'interroge plus GitHub quand on ouvre ses réglages de mise à jour.
 
@@ -200,14 +214,15 @@ Depuis la V19, la page de la caméra n'interroge plus GitHub quand on ouvre ses 
 - **Une seule caméra par Home Assistant.** OpenQiara donne à ses entités des identifiants fixes (`openqiara_...`) : deux caméras sur le même Home Assistant se confondraient, même avec deux préfixes MQTT différents.
 - **Partition /data** : elle ne fait que 20 Mio. C'est pourquoi la version complète tourne depuis /media, et que /data ne garde que la version compacte comme secours. Avec `QIARA_PLUS=non`, c'est la version compacte qui tourne en permanence : elle est décompressée en mémoire à chaque démarrage et en consomme davantage (écart non mesuré sur une caméra réelle). QIARA Plus est donc recommandé.
 - **Clé d'hôte SSH** : sur certaines installations, la caméra régénère sa clé d'hôte à chaque démarrage. L'outil de mise à niveau l'accepte une fois, après le redémarrage de fin d'installation, et le signale. Au passage suivant, il indique quel fichier effacer.
-- **Script de démarrage de la V19** : il n'a encore démarré aucune vraie caméra. Son remplacement automatique est coupé par défaut ; la carte SD et la mise à niveau par SSH le posent.
-- **Ports de la caméra** : `boot.sh` ouvre tous les ports de la caméra au réseau, services du constructeur compris. Garder la caméra derrière la box, sans redirection de port, pare-feu IPv6 de la box activé.
-- **MQTT** : l'adresse du courtier se donne en IPv4 ou par son nom (pas d'adresse IPv6). Une liaison chiffrée (TLS) se règle ensuite dans l'interface web de la caméra.
-- **Éprouvé** : la V19 n'a encore tourné sur aucune vraie caméra ; elle est éprouvée sur banc (essais du code, caméra simulée pour les scripts, page dans un navigateur). La V18 et la V17 ont été installées sur une caméra réelle. Sous Windows, les deux scripts ont été éprouvés par un simulateur sur la V18 (`essais/simulateur-windows` du dépôt) ; il n'a pas été rejoué sur la V19. Le détail et les chiffres sont dans « État des essais » du README du dépôt. Restent à confirmer sur du vrai matériel : la V19 elle-même, la reconnaissance du lecteur par usbipd-win et WSL, et macOS (vérifié par relecture seulement).
+- **Script de démarrage de la V20** (le même que celui de la V19) : il n'a encore démarré aucune vraie caméra. Son remplacement automatique est coupé par défaut ; la carte SD et la mise à niveau par SSH le posent.
+- **Ports de la caméra** : `boot.sh` ouvre tous les ports de la caméra, services du constructeur compris. En IPv6, la caméra ne filtre rien (pas d'`ip6tables`) : garder la caméra derrière la box, sans redirection de port, pare-feu IPv6 de la box activé. Un réglage, éteint par défaut, coupe l'IPv6 du Wi-Fi (voir [docs/install.md](openqiara/docs/install.md)) ; il est sans effet si HomeKit est activé. **Pas encore essayé sur une caméra.**
+- **Droits MQTT** : tout compte du courtier peut commander la caméra, y compris désarmer. Voir `openqiara/docs/mqtt.md` du dépôt, « Droits du courtier ».
+- **MQTT** : l'adresse du courtier se donne en IPv4 ou par son nom (pas d'adresse IPv6). Une liaison chiffrée (TLS) se règle par fichier sur la caméra (`/data/openqiara.json` et certificats), pas dans sa page : voir `openqiara/docs/mqtt.md` du dépôt.
+- **Éprouvé** : la V20 l'est sur banc seulement, son programme n'a encore tourné sur aucune vraie caméra. Le programme de la V19 tourne sur la caméra de l'auteur depuis le 24/12/2026 (son script de démarrage n'a pas été remplacé) ; le reste est éprouvé sur banc (essais du code, caméra simulée pour les scripts, page dans un navigateur). La V18 et la V17 ont été installées sur une caméra réelle. Sous Windows, les deux scripts ont été éprouvés par un simulateur (`essais/simulateur-windows` du dépôt), rejoué sur la V19. Le détail et les chiffres sont dans « État des essais » du README du dépôt. Restent à confirmer sur du vrai matériel : la V20, son script de démarrage, la reconnaissance du lecteur par usbipd-win et WSL, et macOS (vérifié par relecture seulement).
 
 ## Licence et origine
 
 - Licence MIT (voir `LICENSE`).
 - OpenQiara : © Caligone et contributeurs.
-- OpenQIARA Claude V19 et QIARA Plus v10 : © 2026 Vins069. Écrits avec Claude (Anthropic).
+- OpenQIARA Claude V20 et QIARA Plus v10 : © 2026 Vins069. Écrits avec Claude (Anthropic).
 - Ce projet n'est affilié ni à Qiara, ni à Cofidur, ni à Free.

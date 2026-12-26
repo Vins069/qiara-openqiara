@@ -23,6 +23,8 @@ type diagField struct {
 	Icon        string
 	PayloadOn   string   // binary_sensor
 	Options     []string // sensor with DeviceClass "enum"
+	EntityID    string   // default_entity_id: the entities our alerts name
+	Attrs       string   // template of the attributes, from the same reading
 }
 
 // diagFields is every entity the diagnostic reading can feed. An entity is
@@ -36,8 +38,8 @@ var diagFields = []diagField{
 	{Key: "tcp_retrans_pct", Name: "Paquets réémis", Domain: "sensor", Unit: "%", StateClass: "measurement", Category: "diagnostic", Icon: "mdi:swap-horizontal"},
 	{Key: "mqtt_reconnects", Name: "Reconnexions MQTT", Domain: "sensor", StateClass: "total_increasing", Category: "diagnostic", Icon: "mdi:connection"},
 	{Key: "mem_available_mb", Name: "Mémoire disponible", Domain: "sensor", DeviceClass: "data_size", Unit: "MB", StateClass: "measurement", Category: "diagnostic"},
-	{Key: "media_used_pct", Name: "Carte SD occupée", Domain: "sensor", Unit: "%", StateClass: "measurement", Category: "diagnostic", Icon: "mdi:sd"},
-	{Key: "data_used_pct", Name: "Données occupées", Domain: "sensor", Unit: "%", StateClass: "measurement", Category: "diagnostic", Icon: "mdi:database"},
+	{Key: "media_used_pct", Name: "Carte SD occupée", Domain: "sensor", Unit: "%", StateClass: "measurement", Category: "diagnostic", Icon: "mdi:sd", EntityID: "sensor.openqiara_camera_carte_sd_occupee"},
+	{Key: "data_used_pct", Name: "Données occupées", Domain: "sensor", Unit: "%", StateClass: "measurement", Category: "diagnostic", Icon: "mdi:database", EntityID: "sensor.openqiara_camera_donnees_occupees"},
 	{Key: "soc_temp_c", Name: "Température du processeur", Domain: "sensor", DeviceClass: "temperature", Unit: "°C", StateClass: "measurement", Category: "diagnostic"},
 	// The ENS160 rates the air on the UBA scale, 1 (excellent) to 5 (unhealthy). Home Assistant's "aqi"
 	// class is "air quality index, without a unit" (no scale imposed): the class is kept,
@@ -56,28 +58,33 @@ var diagFields = []diagField{
 	{Key: "openqiara_anon_mb", Name: "Mémoire d'OpenQiara non récupérable", Domain: "sensor", DeviceClass: "data_size", Unit: "MB", StateClass: "measurement", Category: "diagnostic"},
 	{Key: "hlcamd_rss_mb", Name: "Mémoire de la vidéo (hlcamd)", Domain: "sensor", DeviceClass: "data_size", Unit: "MB", StateClass: "measurement", Category: "diagnostic"},
 	{Key: "hlcamd_running", Name: "Vidéo (hlcamd) en marche", Domain: "binary_sensor", DeviceClass: "running", Category: "diagnostic"},
+	// OpenQIARA Claude V20 (D-002) : la vidéo est aveugle. Inconnu quand personne ne regarde ou cache fermé.
+	{Key: "video_no_picture", Name: "Vidéo sans image", Domain: "binary_sensor", DeviceClass: "problem", Category: "diagnostic",
+		EntityID: "binary_sensor.openqiara_camera_video_sans_image",
+		Attrs:    `{{ {'relances': value_json.video_restarts | default(0), 'dernier_motif': value_json.video_last_reason | default('')} | tojson }}`},
 	{Key: "hlcamd_uptime_s", Name: "Durée de fonctionnement de la vidéo (hlcamd)", Domain: "sensor", DeviceClass: "duration", Unit: "s", StateClass: "measurement", Category: "diagnostic"},
 	// the clock (no RTC: 1970 until NTP), when the camera booted, the processor's load, the Wi-Fi link quality.
-	{Key: "clock_ok", Name: "Horloge synchronisée", Domain: "binary_sensor", Category: "diagnostic", Icon: "mdi:clock-check-outline"},
+	{Key: "clock_ok", Name: "Horloge synchronisée", Domain: "binary_sensor", Category: "diagnostic", Icon: "mdi:clock-check-outline", EntityID: "binary_sensor.openqiara_camera_horloge_synchronisee"},
 	{Key: "boot_time", Name: "Dernier démarrage", Domain: "sensor", DeviceClass: "timestamp", Category: "diagnostic"},
 	{Key: "cpu_pct", Name: "Processeur occupé", Domain: "sensor", Unit: "%", StateClass: "measurement", Category: "diagnostic", Icon: "mdi:chip"},
 	{Key: "load_1m", Name: "Charge système (1 min)", Domain: "sensor", StateClass: "measurement", Category: "diagnostic", Icon: "mdi:gauge"},
 	{Key: "wifi_link_quality", Name: "Qualité de liaison Wi-Fi", Domain: "sensor", StateClass: "measurement", Category: "diagnostic", Icon: "mdi:wifi-strength-2"},
 	// Qiara Plus (present only when it is installed).
 	{Key: "qp_slot", Name: "Version en service", Domain: "sensor", Category: "diagnostic", Icon: "mdi:source-branch"},
-	{Key: "qp_trial", Name: "Mise à jour en essai", Domain: "binary_sensor", Category: "diagnostic", Icon: "mdi:flask-outline"},
-	{Key: "qp_update_result", Name: "Dernière mise à jour", Domain: "sensor", Category: "diagnostic", Icon: "mdi:update"},
+	{Key: "qp_trial", Name: "Mise à jour en essai", Domain: "binary_sensor", Category: "diagnostic", Icon: "mdi:flask-outline", EntityID: "binary_sensor.openqiara_camera_mise_a_jour_en_essai"},
+	{Key: "qp_update_result", Name: "Dernière mise à jour", Domain: "sensor", Category: "diagnostic", Icon: "mdi:update", EntityID: "sensor.openqiara_camera_derniere_mise_a_jour"},
 	{Key: "qp_guard_ok", Name: "Surveillant actif", Domain: "binary_sensor", DeviceClass: "running", Category: "diagnostic"},
 	{Key: "qp_gateway_ok", Name: "Box joignable", Domain: "binary_sensor", DeviceClass: "connectivity", Category: "diagnostic"},
 	{Key: "qp_ssh_ok", Name: "Administration SSH à l'écoute", Domain: "binary_sensor", DeviceClass: "running", Category: "diagnostic"},
 	{Key: "qp_hang_kills", Name: "Blocages corrigés", Domain: "sensor", Category: "diagnostic", Icon: "mdi:restart"},
-	{Key: "qp_last_auto_reboot", Name: "Dernier redémarrage automatique", Domain: "sensor", Category: "diagnostic", Icon: "mdi:restart-alert"},
+	{Key: "qp_last_auto_reboot", Name: "Dernier redémarrage automatique", Domain: "sensor", Category: "diagnostic", Icon: "mdi:restart-alert", EntityID: "sensor.openqiara_camera_dernier_redemarrage_automatique"},
 	{Key: "qp_bb_on", Name: "Boîte noire (enquête SSH)", Domain: "binary_sensor", DeviceClass: "running", Category: "diagnostic"},
 	// Signed update (OpenQIARA Claude): only present once a publication key is engraved in the binary.
-	{Key: "su_result", Name: "Mise à jour signée", Domain: "sensor", Category: "diagnostic", Icon: "mdi:shield-sync-outline"},
-	{Key: "su_running_seq", Name: "Version signée en service", Domain: "sensor", Category: "diagnostic", Icon: "mdi:tag-check-outline"},
-	{Key: "su_seen_version", Name: "Dernière version signée vue", Domain: "sensor", Category: "diagnostic", Icon: "mdi:tag-search-outline"},
-	{Key: "su_last_check", Name: "Dernière vérification des mises à jour signées", Domain: "sensor", DeviceClass: "timestamp", Category: "diagnostic"},
+	{Key: "su_result", Name: "Mise à jour signée", Domain: "sensor", Category: "diagnostic", Icon: "mdi:shield-sync-outline", EntityID: "sensor.openqiara_camera_mise_a_jour_signee",
+		Attrs: `{{ {'raison': value_json.su_reason | default('')} | tojson }}`},
+	{Key: "su_running_seq", Name: "Version signée en service", Domain: "sensor", Category: "diagnostic", Icon: "mdi:tag-check-outline", EntityID: "sensor.openqiara_camera_version_signee_en_service"},
+	{Key: "su_seen_version", Name: "Dernière version signée vue", Domain: "sensor", Category: "diagnostic", Icon: "mdi:tag-search-outline", EntityID: "sensor.openqiara_camera_derniere_version_signee_vue"},
+	{Key: "su_last_check", Name: "Dernière vérification des mises à jour signées", Domain: "sensor", DeviceClass: "timestamp", Category: "diagnostic", EntityID: "sensor.openqiara_camera_derniere_verification_des_mises_a_jour_signees"},
 	{Key: "video_iv_on", Name: "Détection de personnes interne", Domain: "binary_sensor", Category: "diagnostic", Icon: "mdi:account-search"},
 	{Key: "video_bitrate_kbps", Name: "Débit vidéo", Domain: "sensor", DeviceClass: "data_rate", Unit: "kbit/s", StateClass: "measurement", Category: "diagnostic"},
 	{Key: "video_gop_denum", Name: "Diviseur d'image clé", Domain: "sensor", Category: "diagnostic", Icon: "mdi:key-variant"},
@@ -87,12 +94,12 @@ var diagFields = []diagField{
 	// the codec the camera's stream shows on its SPS, the one video.codec asks hlcamd
 	// for (the one RTSP, HLS and HomeKit serve), and whether the two differ (the stream is then
 	// not served: changing the codec means restarting openqiarad).
-	{Key: "video_codec", Name: "Codec vidéo", Domain: "sensor", DeviceClass: "enum", Options: videoCodecOptions, Category: "diagnostic", Icon: "mdi:video"},
-	{Key: "video_codec_configured", Name: "Codec vidéo configuré", Domain: "sensor", DeviceClass: "enum", Options: videoCodecOptions, Category: "diagnostic", Icon: "mdi:video-outline"},
-	{Key: "video_codec_mismatch", Name: "Codec vidéo différent du réglage", Domain: "binary_sensor", DeviceClass: "problem", Category: "diagnostic"},
+	{Key: "video_codec", Name: "Codec vidéo", Domain: "sensor", DeviceClass: "enum", Options: videoCodecOptions, Category: "diagnostic", Icon: "mdi:video", EntityID: "sensor.openqiara_camera_codec_video"},
+	{Key: "video_codec_configured", Name: "Codec vidéo configuré", Domain: "sensor", DeviceClass: "enum", Options: videoCodecOptions, Category: "diagnostic", Icon: "mdi:video-outline", EntityID: "sensor.openqiara_camera_codec_video_configure"},
+	{Key: "video_codec_mismatch", Name: "Codec vidéo différent du réglage", Domain: "binary_sensor", DeviceClass: "problem", Category: "diagnostic", EntityID: "binary_sensor.openqiara_camera_codec_video_different_du_reglage"},
 	// OpenQIARA Claude V19 : aucun mot de passe n'est réglé sur la page de la caméra (elle ne répond
 	// alors qu'aux adresses de la maison). Publié par le démon, pour l'alerte de Home Assistant.
-	{Key: "web_no_password", Name: "Page sans mot de passe", Domain: "binary_sensor", DeviceClass: "problem", Category: "diagnostic"},
+	{Key: "web_no_password", Name: "Page sans mot de passe", Domain: "binary_sensor", DeviceClass: "problem", Category: "diagnostic", EntityID: "binary_sensor.openqiara_camera_page_sans_mot_de_passe"},
 	// OpenQIARA Claude V19 : où en est /data/boot.sh (à jour, personnel, plus récent disponible alors
 	// que le réglage est coupé, remplacé). Une information, pas un problème. Publié par le démon.
 	{Key: "boot_script", Name: "Script de démarrage", Domain: "sensor", Category: "diagnostic", Icon: "mdi:script-text-outline"},
@@ -163,6 +170,10 @@ func (p *HAPublisher) diagDiscovery(f diagField) (string, discoveryPayload) {
 		Options:           f.Options,
 		Availability:      p.availability(),
 		Device:            cameraDevice(),
+		DefaultEntityID:   f.EntityID,
+	}
+	if f.Attrs != "" {
+		d.JSONAttributesTopic, d.JSONAttributesTemplate = d.StateTopic, f.Attrs
 	}
 	return fmt.Sprintf("homeassistant/%s/openqiara_diag_%s/config", f.Domain, f.Key), d
 }
@@ -179,6 +190,8 @@ func (p *HAPublisher) onlineDiscovery() (string, discoveryPayload) {
 		PayloadOff:     statusOffline,
 		EntityCategory: "diagnostic",
 		Device:         cameraDevice(),
+
+		DefaultEntityID: "binary_sensor.openqiara_camera_en_ligne",
 	}
 }
 

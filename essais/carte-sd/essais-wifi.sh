@@ -10,7 +10,21 @@ T=0; E=0; SECRET='motdepasse-SECRET1'
 bon() { T=$((T+1)); if eval "$2"; then echo "ok    $1"; else E=$((E+1)); echo "ECHEC $1"; sed 's/^/      | /' sortie; fi; }
 h() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'; }
 conf() { printf 'WIFI_SSID=%s\nWIFI_MOT_DE_PASSE=%s\nCLE_SSH_PUBLIQUE=%s/cle.pub\nMQTT_SERVEUR=192.168.1.10\n' "$1" "${2:-$SECRET}" "$W" > conf.txt; }
-lancer() { local rep=$1; shift; printf "$rep" | bash "$PK/preparer-carte-sd.sh" --image carte.img --configuration conf.txt "$@" > sortie 2>&1; RC=$?; cat sortie >> tout; }
+lancer() { local rep=$1; shift; printf "$rep" | ${ENVELOPPE:-} bash "$PK/preparer-carte-sd.sh" --image carte.img --configuration conf.txt "$@" > sortie 2>&1; RC=$?; cat sortie >> tout; }
+# dev_prive <commande> : la joue avec un /dev a elle, ou un essai peut faire disparaitre un lecteur (« ENVELOPPE=dev_prive lancer ») ;
+# un simple fichier laisse a la place d'une partition est note dans faux-noeud
+dev_prive() {
+  # shellcheck disable=SC2016
+  unshare -m bash -c 'w=$1; shift; mount --make-rprivate /; n=$(mktemp -d); mount -t tmpfs tmpfs "$n"; v=""
+    if mknod "$n/sonde" b 7 0 2>/dev/null; then rm "$n/sonde"; cp -ax /dev/. "$n"/ 2>/dev/null
+      for i in $(seq 0 40); do [ -b "$n/loop$i" ] || mknod "$n/loop$i" b 7 "$i"; done
+    else   # sans root (« unshare -r »), mknod est interdit : des liens vers le vrai /dev, monte a part ; retirer un lien vaut retirer le lecteur
+      v=$(mktemp -d); mount --rbind /dev "$v"; for x in "$v"/*; do ln -s "$x" "$n/"; done; fi
+    mount --rbind "$n" /dev
+    "$@"; r=$?; find /dev -maxdepth 1 -type f -size +1M > "$w/faux-noeud"; umount -l /dev; umount -l "$n"; rmdir "$n"
+    [ -z "$v" ] || { umount -l "$v"; rmdir "$v"; }; exit $r' _ "$W" "$@"
+  local r=$? l; for l in $(losetup -j "$W/carte.img" -O NAME -n 2>/dev/null); do losetup -d "$l"; done; return $r
+}
 dit() { grep -qF -- "$1" sortie; }
 p2() { dd if=carte.img of=p2.img bs=1M skip=65 count=20 2>/dev/null; }
 lire() { p2; rm -f lu; debugfs -R "dump $1 lu" p2.img >/dev/null 2>&1; cat lu 2>/dev/null; }
@@ -45,8 +59,16 @@ bon "carte intacte" '[ "$S0" = "$(sha256sum < carte.img)" ]'
 echo "== preparation"
 conf 'Voisin-A1B2'; lancer '\no\n' --reseaux res.txt; bon "reponse vide : nom garde" '[ $RC = 0 ] && dit "nom garde" && [ "$(lire wifi_ssid)" = "Voisin-A1B2" ]'
 cp vierge.img carte.img; conf 'freebox-dupont'; lancer 'n\nn\n' --reseaux res.txt; bon "refus final : rien d'ecrit" '[ $RC != 0 ] && [ "$S0" = "$(sha256sum < carte.img)" ]'
+conf 'Freebox Dupont'; lancer '' --reseaux res.txt; bon "entree fermee : la raison est dite, rien d'ecrit (S-23)" '[ $RC != 0 ] && dit "ERREUR" && dit "entree fermee" && [ "$S0" = "$(sha256sum < carte.img)" ]'; conf 'freebox-dupont'
 lancer '' --oui --reseaux res.txt; bon "--oui : jamais de nom change seul" '[ $RC = 0 ] && [ "$(lire wifi_ssid)" = freebox-dupont ]'
 cp carte.img preparee.img
+
+dd if=carte.img of=p3.img bs=1M skip=85 count=400 2>/dev/null; echo 2 > j; echo "write j oqc/essais-installation" | debugfs -w p3.img >/dev/null 2>&1; dd if=p3.img of=carte.img bs=1M seek=85 conv=notrunc 2>/dev/null
+compteur() { dd if=carte.img of=p3.img bs=1M skip=85 count=400 2>/dev/null; debugfs -R "stat /oqc/essais-installation" p3.img 2>/dev/null | grep -q "^Inode:"; }
+compteur || echo "ECHEC banc : compteur non pose"
+lancer '' --oui --remplacer --reseaux res.txt; bon "carte deja preparee, refaite avec --remplacer : aboutit, /media sain (L5-01)" '[ $RC = 0 ] && dit "carte prete" && dd if=carte.img of=p3.img bs=1M skip=85 count=400 2>/dev/null && e2fsck -fn p3.img >/dev/null 2>&1'
+bon "carte refaite : le compteur d'essais d'une installation precedente est efface (S-03)" '! compteur'
+cp preparee.img carte.img; rm -f p3.img
 
 echo "== diagnostic"
 diag() { local s; s=$(sha256sum < carte.img); lancer '' --diagnostic --reseaux res.txt; [ "$s" = "$(sha256sum < carte.img)" ] || { echo "CARTE MODIFIEE" >> sortie; RC=99; }; }
@@ -82,6 +104,59 @@ bon "autres partitions intactes" 'cmp -s <(head -c $((65*1048576)) carte.img) <(
 mkdir faux; printf '#!/bin/sh\n[ "$1" = -w ] && { cat >/dev/null; exit 0; }\nexec %s "$@"\n' "$(command -v debugfs)" > faux/debugfs; chmod +x faux/debugfs
 cp preparee.img carte.img; S1=$(sha256sum < carte.img); PATH=$W/faux:$PATH lancer 'o\n' --wifi-seul --reseaux res.txt
 bon "ecriture en panne : carte remise dans son etat de depart" '[ $RC != 0 ] && dit "etat de depart" && [ "$S1" = "$(sha256sum < carte.img)" ]'
+
+echo "== panne pendant la preparation (S-09)"
+P2AV=$(cp vierge.img carte.img; p2; sha256sum < p2.img); conf 'Freebox Dupont'
+p2_intact() { p2; [ "$(sha256sum < p2.img)" = "$P2AV" ]; }
+panne() { # panne <mot de la session a faire echouer> <code> : faux debugfs qui n'ecrit pas cette session
+  printf '#!/bin/bash\nif [ "$1" = -w ]; then t=$(mktemp); cat > $t; if grep -q "%s" $t; then rm -f $t; exit %s; fi; %s "$@" < $t; r=$?; rm -f $t; exit $r; fi\nexec %s "$@"\n' "$1" "$2" "$(command -v debugfs)" "$(command -v debugfs)" > faux/debugfs; chmod +x faux/debugfs; }
+essai_panne() { cp vierge.img carte.img; rm -rf sauvegarde-carte-*; PATH=$W/faux:$PATH lancer 'o\n' --reseaux res.txt; }
+panne 'n wifi_ssid\|/wifi_ssid wifi_ssid' 1; essai_panne
+bon "ecriture de /data en panne : dit, et /data remise comme avant" '[ $RC != 0 ] && dit ERREUR && dit "remise dans son etat de depart" && p2_intact'
+bon "le dossier de la sauvegarde est cite" 'dit "$(ls -d sauvegarde-carte-*)"'
+panne '/wifi_ssid wifi_ssid' 0; essai_panne
+bon "ecriture de /data sans effet et sans erreur : vu a la relecture, /data remise" '[ $RC != 0 ] && dit "relu different" && p2_intact'
+panne 'cd /oqc' 1; essai_panne
+bon "ecriture de /media en panne : dit, /data remise" '[ $RC != 0 ] && dit ERREUR && p2_intact'
+rm -f faux/debugfs; printf '#!/bin/bash\nif [ -e %s/plus-rien ]; then case "$*" in *of=/dev/loop*) exit 1;; esac; fi\nexec %s "$@"\n' "$W" "$(command -v dd)" > faux/dd; chmod +x faux/dd; panne '/wifi_ssid wifi_ssid' 1; : > plus-rien; essai_panne; rm -f plus-rien
+bon "carte qui n'accepte plus rien : le message donne la commande pour remettre la sauvegarde, et dit de ne pas refaire la carte avant" '[ $RC != 0 ] && dit "dd if=" && dit "appairage"'
+rm -f faux/debugfs; printf '#!/bin/bash\nfor a in "$@"; do case "$a" in of=*data-p2.img) %s "$@"; r=$?; truncate -s 1000000 "${a#of=}"; exit $r;; esac; done\nexec %s "$@"\n' "$(command -v dd)" "$(command -v dd)" > faux/dd; S1=$(sha256sum < vierge.img); essai_panne
+bon "sauvegarde incomplete : arret avant toute ecriture" '[ $RC != 0 ] && dit "sauvegarde" && dit "rien n'"'"'a ete ecrit" && [ "$S1" = "$(sha256sum < carte.img)" ]'
+rm -f faux/dd; essai_panne; bon "sans panne : la meme carte se prepare" '[ $RC = 0 ] && dit "carte prete"'
+
+echo "== lecteur de carte qui disparait pendant l'ecriture (R5-01)"
+disparait() { # le faux debugfs retire la partition /data de /dev, comme le systeme quand le lecteur est debranche
+  printf '#!/bin/bash\nif [ "$1" = -w ]; then t=$(mktemp); cat > $t; if grep -q "/wifi_ssid wifi_ssid" $t; then rm -f $t "$2"; exit 1; fi; %s "$@" < $t; r=$?; rm -f $t; exit $r; fi\nexec %s "$@"\n' "$(command -v debugfs)" "$(command -v debugfs)" > faux/debugfs; chmod +x faux/debugfs; }
+pas_remise() { [ $RC != 0 ] && dit ERREUR && ! dit "remise dans son etat de depart" && dit "$(ls -d sauvegarde-carte-*)"; }
+disparait; ENVELOPPE=dev_prive essai_panne
+bon "essai valable : /data a bien ete perdue sur la carte" '! p2_intact'
+bon "lecteur disparu : jamais « remise », la sauvegarde et la commande sont donnees" 'pas_remise && dit "PAS pu etre remise" && dit "dd if="'
+bon "lecteur disparu : aucun faux fichier laisse dans /dev" '[ ! -s faux-noeud ]'
+panne '/wifi_ssid wifi_ssid' 1
+printf '#!/bin/bash\nfor a in "$@"; do case "$a" in of=/dev/loop*) rm -f "${a#of=}";; esac; done\nexec %s "$@"\n' "$(command -v dd)" > faux/dd; chmod +x faux/dd; ENVELOPPE=dev_prive essai_panne; rm -f faux/dd
+bon "lecteur qui disparait pendant la remise elle-meme : jamais « remise », aucun faux fichier" 'pas_remise && dit "PAS pu etre remise" && [ ! -s faux-noeud ]'
+cp preparee.img carte.img; rm -rf sauvegarde-carte-*; disparait; ENVELOPPE=dev_prive; PATH=$W/faux:$PATH lancer 'o\n' --wifi-seul --reseaux res.txt; ENVELOPPE=
+bon "--wifi-seul, lecteur disparu : jamais « remise », la sauvegarde est citee, aucun faux fichier" 'pas_remise && dit "pas pu etre remise" && [ ! -s faux-noeud ]'
+rm -f faux/debugfs; conf 'Freebox Dupont'
+
+echo "== Ctrl-C, fenetre fermee ou arret demande pendant l'ecriture de /data (R5-02)"
+# faux debugfs : la session qui remplit /data pose un temoin, puis dure ; le signal arrive a ce moment. Faux dd : la remise dure aussi
+lent() { printf '#!/bin/bash\nif [ "$1" = -w ]; then t=$(mktemp); cat > $t; if grep -q "/wifi_ssid wifi_ssid" $t; then : > %s/ecriture; sleep 3; fi; %s "$@" < $t; r=$?; rm -f $t; exit $r; fi\nexec %s "$@"\n' "$W" "$(command -v debugfs)" "$(command -v debugfs)" > faux/debugfs; chmod +x faux/debugfs
+  printf '#!/bin/bash\ncase "$*" in *of=/dev/loop*) sleep 2;; esac\nexec %s "$@"\n' "$(command -v dd)" > faux/dd; chmod +x faux/dd; }
+interrompre() { # interrompre <facon> [options] ; QUAND : a quel moment (defaut : pendant l'ecriture)
+  local f=$1; shift; rm -rf ecriture sauvegarde-carte-*
+  PATH=$W/faux:$PATH python3 -I "$ICI/../interrompre.py" "$f" "${QUAND:-$W/ecriture}" sortie bash "$PK/preparer-carte-sd.sh" --image carte.img --configuration conf.txt --reseaux res.txt "$@"; RC=$?; echo >> sortie; cat sortie >> tout; }
+lent
+for f in ctrlc deux-ctrlc fenetre term; do
+  cp vierge.img carte.img; interrompre $f --oui; case $f in fenetre) c=129;; term) c=143;; *) c=130;; esac
+  bon "$f : /data remise comme avant, code $c (rendu : $RC)" 'p2_intact && [ $RC = $c ]'
+  [ $f = fenetre ] || bon "$f : l'arret et la remise sont dits" 'dit ERREUR && dit "remise dans son etat de depart"'
+done
+cp vierge.img carte.img; QUAND="dit:Continuer ?" interrompre ctrlc
+bon "Ctrl-C a la question : arret tout de suite, carte intacte, aucune remise annoncee" '[ $RC = 130 ] && [ "$S0" = "$(sha256sum < carte.img)" ] && ! dit Remise'
+cp preparee.img carte.img; conf 'Freebox Dupont' 'nouveau-SECRET2'; interrompre ctrlc --oui --wifi-seul; echo "code $RC" >> sortie
+bon "--wifi-seul, Ctrl-C pendant l'ecriture (2 s) : elle va au bout, nom et mot de passe ensemble" '[ "$(lire wifi_ssid)" = "Freebox Dupont" ] && [ "$(lire wifi_pass)" = nouveau-SECRET2 ] && p2 && e2fsck -fn p2.img >/dev/null 2>&1'
+rm -f faux/debugfs faux/dd; conf 'Freebox Dupont'
 
 echo "== menage des anciens enregistrements"
 p3() { dd if=carte.img of=p3.img bs=1M skip=85 count=400 2>/dev/null; }

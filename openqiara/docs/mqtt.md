@@ -15,6 +15,42 @@
 
 Si `broker` est vide, MQTT est désactivé et openqiarad tourne sans.
 
+### Droits du courtier
+
+Tout compte qui peut écrire sur `openqiara/...` commande la caméra : il peut
+désarmer l'alarme sans code. Donnez un compte à la caméra, et n'en donnez pas
+à ce qui n'en a pas besoin.
+
+Avec un Mosquitto réglé par fichier, on peut limiter les droits. Dans
+`mosquitto.conf` :
+
+```
+acl_file /mosquitto/config/acl
+message_size_limit 262144
+```
+
+Dans le fichier `acl` (le compte de Home Assistant s'appelle ici
+`homeassistant`, celui de la caméra `camera-qiara`) :
+
+```
+user camera-qiara
+topic readwrite openqiara/#
+topic write homeassistant/#
+topic read homeassistant/status
+topic write alarmo/command
+topic read alarmo/state
+
+user homeassistant
+topic readwrite #
+```
+
+Dès qu'un fichier `acl` existe, un compte qui n'y est pas n'a plus aucun
+droit : ajoutez chaque client. `message_size_limit` refuse les messages
+énormes, qui pourraient remplir la mémoire de la caméra ; il vaut pour tous
+les clients du courtier. Adaptez les sujets si vous avez changé le préfixe ou
+les sujets d'Alarmo. Cet exemple n'a pas été essayé sur un courtier, ni avec
+le module Mosquitto de Home Assistant.
+
 ### TLS / mTLS
 
 Pour chiffrer la connexion au broker, utiliser un schéma `ssl://` (ou `tls://`,
@@ -273,9 +309,10 @@ Sur `openqiara/diag/state`, deux champs s'ajoutent :
   maison ;
 - `boot_script` (entité « Script de démarrage », `sensor`) : où en est `/data/boot.sh`. Valeurs : « Pas encore
   regardé », « En attente (version pas encore validée par QIARA Plus) », « À jour », « Personnel (jamais touché) »,
-  « Plus récent disponible (réglage coupé) », « Remplacé (en service au prochain démarrage) », « Erreur ». Sur une
-  V19 installée par mise à jour signée, l'état normal est « Plus récent disponible (réglage coupé) » : c'est le
-  réglage d'origine, il n'y a rien à faire.
+  « Plus récent disponible (réglage coupé) », « Remplacé (en service au prochain démarrage) », « Erreur ». Le
+  script de la V20 est celui de la V19. Sur une caméra encore démarrée par le script d'une V17 ou d'une V18, l'état
+  normal après une mise à jour signée est « Plus récent disponible (réglage coupé) » : c'est le réglage d'origine, il
+  n'y a rien à faire.
 
 L'entité « Mise à jour signée » vaut « Désactivée » dès que la mise à jour est coupée, quel que soit son dernier
 résultat (avant la V19 : « À jour »).
@@ -306,6 +343,50 @@ le bouton « Relancer OpenQiara » de Qiara Plus) après avoir changé
 « Codec vidéo demandé à hlcamd » (`video_codec_hlcamd`) dit l'option avec
 laquelle `hlcamd` tourne (`H.264`, `H.265` ou `defaut`), relevée sur sa
 ligne de commande.
+
+### Coupure avec Home Assistant
+
+Au retour, la caméra publie l'état du moment de chaque détecteur, et deux
+entités disent ce qui s'est passé :
+
+| Entité | Sujet retenu | Contenu |
+|---|---|---|
+| Changements pendant la coupure | `openqiara/sensor/missed` | `changes` (`sensor`, `change`, `at`, `ago_s`) et `dropped` |
+| Dernier ordre non transmis (mode `alarmo`) | `openqiara/alarm/lost_order` | `order`, `reason` (`not_sent`, `home_assistant_stopped`, `no_answer`), `count`, `at`, `ago_s` |
+
+La caméra n'a pas d'horloge sauvegardée : `at` peut manquer (`ago_s` donne
+alors l'âge en secondes), et après un redémarrage les deux peuvent manquer.
+« Dernier ordre non transmis » est alors inconnu, mais son attribut `order`
+existe. Ce qui n'est pas encore dit attend dans `/data/openqiara_avis.json`,
+effacé quand le courtier a confirmé.
+
+Une ouverture passée n'est pas rejouée comme si elle venait d'arriver. Le même
+fichier garde le dernier état de chaque détecteur, pour le publier au retour
+même si la caméra a redémarré entre-temps. Un mouvement passé n'est pas redit,
+ni l'état d'un détecteur devenu injoignable, ni un état vieux de plus de 26
+heures sans nouvelles du détecteur ; si la caméra n'a pas encore l'heure à ce
+moment-là, un vieil état peut quand même être redit.
+
+**Risque connu** : la caméra n'entend rien pendant qu'elle redémarre. Si une
+porte est refermée à ce moment-là, au cours d'une coupure, elle est annoncée
+« ouverte » à tort au retour, et Alarmo armé peut sonner. C'est corrigé dès que
+le détecteur parle à nouveau.
+
+Les événements « sabotage », « urgence » et « redémarrage » d'un capteur partent
+tout de suite ou jamais : ils ne sont pas retenus ni rejoués. S'ils n'ont pas
+pu partir, ils ne sont que dans l'avis daté « Changements pendant la coupure » (`change` vaut
+`sabotage`, `urgence` ou `redémarrage`). Une automatisation qui sonne sur
+« urgence » ne sonnera donc pas si Home Assistant était injoignable.
+
+### Vidéo sans image et mise à jour en attente
+
+- « Vidéo sans image » (`binary_sensor`, classe problème) : `ON` quand la
+  caméra relancée ne donne pas d'image, ou quand un lecteur attend une image
+  depuis deux minutes, cache ouvert ; `OFF` quand des images arrivent ;
+  inconnu si personne ne regarde ou si le cache est fermé. Attributs
+  `relances` (nombre de relances) et `dernier_motif`.
+- « Mise à jour signée » a un attribut `raison` : rempli quand la mise à jour
+  attend ou échoue, vide sinon.
 
 ## Sync bidirectionnelle
 

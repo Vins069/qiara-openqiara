@@ -80,6 +80,11 @@ func buildDiscoveryPayload(prefix string, sensor camera.Sensor) (discoveryPayloa
 		Device:                 sensorDevice(sensor),
 	}
 
+	if sensor.Type == "PIR" && sensor.Label == "" {
+		// Named by us, not by the person: the alert that clears a motion left
+		// on by a restart finds it by this name (openqiara_claude_v16.yaml).
+		p.DefaultEntityID = fmt.Sprintf("binary_sensor.openqiara_pir_%d", sensor.ID)
+	}
 	if sensor.Type == "SRN" {
 		p.CommandTopic = fmt.Sprintf("%s/siren/%d/set", prefix, sensor.ID)
 		// The MQTT siren reads its state through state_value_template only:

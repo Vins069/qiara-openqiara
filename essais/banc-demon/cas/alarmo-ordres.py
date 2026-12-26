@@ -1,0 +1,33 @@
+"""G-02 : en mode Alarmo, un ordre donné pendant une coupure est refusé et ne part jamais plus tard."""
+from banc import *
+
+O = "alarmo/command"
+c = Courtier()
+d = Demon(mode="alarmo", courtier=c)
+d.pret()
+attend(lambda: c.abonne("alarmo/state"), 10)
+t = time.time()
+d.mcu.envoie("kpd 1")
+bon("clavier, courtier en marche : ARM_AWAY arrive une fois à Alarmo", attend(lambda: c.sur(O) == ["ARM_AWAY"], 5), c.sur(O))
+t = c.pousse("alarmo/state", "armed_away", retenir=True)
+bon("Alarmo armé : la sirène est armée", d.mcu.attend(ARMEE, t, 5) < 2)
+bon("et la page le montre", attend(lambda: d.alarme() == "armed_away", 5))
+t = c.pousse("alarmo/state", "triggered", retenir=True)
+bon("Alarmo déclenche : la sirène sonne", d.mcu.attend(ALERTE, t, 5) < 2)
+c.pousse("alarmo/state", "disarmed", retenir=True)
+attend(lambda: d.alarme() == "disarmed", 5)
+
+d.coupe_courtier()
+t = time.time()
+d.mcu.envoie("kpd 1")
+time.sleep(1)
+d.mcu.envoie("kpd 0")
+code, r = d.armer()
+bon("page, courtier arrêté : l'armement est refusé", code >= 400, f"code {code}, {r}")
+bon("et la page ne montre pas « armée »", d.alarme() != "armed_away", d.alarme())
+attend(lambda: len(d.journal("alarmo command publish failed", t)) >= 3, 40)
+bon("les trois échecs sont au journal", len(d.journal("alarmo command publish failed", t)) >= 3)
+retour = d.rend_courtier()
+recus = c.sur(O, retour)
+bon("au retour du courtier, Alarmo ne reçoit aucun ancien ordre", not recus, recus)
+fin()

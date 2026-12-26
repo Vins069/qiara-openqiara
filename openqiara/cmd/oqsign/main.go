@@ -2,14 +2,17 @@
 // VINCENT, jamais sur la caméra ni dans une conversation avec Claude.
 //
 //	oqsign keygen -out cle-privee.oqkey        crée la paire ; la clé privée va dans le fichier (droits 0600),
-//	                                           seule la clé publique est affichée
+//	                                           chiffrée par une phrase secrète demandée au clavier ; seule la
+//	                                           clé publique est affichée (-no-passphrase : clé d'essai, en clair)
+//	oqsign protect -key ANCIENNE -out NOUVELLE  copie d'une clé, protégée par une (nouvelle) phrase secrète
 //	oqsign pubkey -key cle-privee.oqkey        réaffiche la clé publique
 //	oqsign sign   -key cle-privee.oqkey -in openqiarad-claude-v17 -version V -seq N [-channel stable]
-//	              [-min-seq M] [-asset NOM] [-outdir DIR]    écrit update.json et update.json.sig
+//	              [-min-seq M] [-asset NOM] [-outdir DIR] [-allow-jump]    écrit update.json et update.json.sig
 //	oqsign verify -pub CLE|FICHIER -manifest update.json [-sig update.json.sig] [-bin BINAIRE]
 //
 // La clé privée n'est jamais affichée, jamais passée en argument de ligne de commande (un argument
-// se voit dans la liste des processus) : elle n'existe que dans son fichier.
+// se voit dans la liste des processus) : elle n'existe que dans son fichier. La phrase secrète non plus :
+// elle se tape au clavier, sans s'afficher.
 package main
 
 import (
@@ -33,6 +36,14 @@ import (
 	"github.com/caligone/openqiara/internal/sigupdate"
 )
 
+// Un numéro trop grand signé par erreur (200 au lieu de 20) ne se rattrape pas : les caméras refusent
+// ensuite tous les numéros plus petits. Au-delà de maxJump après la dernière version publiée, sign
+// exige -allow-jump. lastPublishedSeq est relevé à chaque version (un essai le compare au paquet).
+const (
+	lastPublishedSeq = 19
+	maxJump          = 10
+)
+
 const keyHeader = "openqiara-claude-update-key-v1"
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -46,10 +57,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "keygen":
 		err = cmdKeygen(args[1:], stdout)
+	case "protect":
+		err = cmdProtect(args[1:], stdout)
 	case "pubkey":
-		err = cmdPubkey(args[1:], stdout)
+		err = cmdPubkey(args[1:], stdout, stderr)
 	case "sign":
-		err = cmdSign(args[1:], stdout)
+		err = cmdSign(args[1:], stdout, stderr)
 	case "verify":
 		err = cmdVerify(args[1:], stdout)
 	case "-h", "-help", "--help", "help":
@@ -72,9 +85,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func usage(w io.Writer) {
 	fmt.Fprint(w, `usage :
-  oqsign keygen -out FICHIER_CLE_PRIVEE
+  oqsign keygen -out FICHIER_CLE_PRIVEE [-no-passphrase]
+  oqsign protect -key FICHIER_CLE_PRIVEE -out NOUVEAU_FICHIER
   oqsign pubkey -key FICHIER_CLE_PRIVEE
-  oqsign sign   -key FICHIER_CLE_PRIVEE -in BINAIRE -version TEXTE -seq N [-channel stable] [-min-seq M] [-asset NOM] [-outdir DIR]
+  oqsign sign   -key FICHIER_CLE_PRIVEE -in BINAIRE -version TEXTE -seq N [-channel stable] [-min-seq M] [-asset NOM] [-outdir DIR] [-allow-jump]
   oqsign verify -pub CLE_PUBLIQUE|FICHIER -manifest update.json [-sig update.json.sig] [-bin BINAIRE]
 `)
 }
@@ -93,36 +107,44 @@ func fingerprint(pub ed25519.PublicKey) string {
 func cmdKeygen(args []string, out io.Writer) error {
 	fs := newFlags("keygen")
 	path := fs.String("out", "", "fichier où écrire la clé privée (créé, jamais écrasé)")
+	noPhrase := fs.Bool("no-passphrase", false, "sans phrase secrète : pour une clé d'essai seulement")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *path == "" {
 		return errors.New("keygen : -out FICHIER obligatoire")
 	}
+	if _, err := os.Lstat(*path); err == nil { // dit avant de demander une phrase ; writeKey le refuse aussi
+		return fmt.Errorf("keygen : %s existe déjà (un fichier de clé existant n'est jamais écrasé)", *path)
+	}
+	phrase := ""
+	if !*noPhrase {
+		var err error
+		if phrase, err = newPhrase(); err != nil {
+			return fmt.Errorf("keygen : %w", err)
+		}
+	}
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return err
 	}
-	// O_EXCL : jamais d'écrasement d'une clé existante ; 0600 dès la création (pas de fenêtre lisible).
-	f, err := os.OpenFile(*path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("keygen : %w (un fichier de clé existant n'est jamais écrasé)", err)
-	}
-	body := keyHeader + "\n" + base64.StdEncoding.EncodeToString(priv.Seed()) + "\n"
-	_, werr := f.WriteString(body)
-	cerr := f.Close()
-	if werr != nil || cerr != nil {
-		os.Remove(*path)
-		return fmt.Errorf("keygen : écriture impossible : %v %v", werr, cerr)
+	if err := writeKey(*path, priv, phrase); err != nil {
+		return fmt.Errorf("keygen : %w", err)
 	}
 	fmt.Fprintf(out, "Clé privée écrite dans %s (droits 0600). Elle n'est affichée nulle part : la sauvegarder hors ligne, ne la partager avec personne.\n", *path)
+	if *noPhrase {
+		fmt.Fprintln(out, "SANS phrase secrète : quiconque copie ce fichier peut signer. Pour une clé d'essai seulement.")
+	} else {
+		fmt.Fprintln(out, "Sans la phrase secrète, ce fichier ne sert à rien : la noter hors ligne, ailleurs que le fichier.")
+	}
 	fmt.Fprintf(out, "Clé publique (à graver dans internal/sigupdate/keys.go, ProductionKeys) :\n%s\n", base64.StdEncoding.EncodeToString(pub))
 	fmt.Fprintf(out, "Empreinte : %s\n", fingerprint(pub))
 	return nil
 }
 
-// loadPrivate lit la clé privée. Refuse un fichier lisible par d'autres, comme ssh.
-func loadPrivate(path string) (ed25519.PrivateKey, error) {
+// loadPrivate lit la clé privée, en demandant sa phrase secrète si elle en a une ; sinon warn le signale.
+// Refuse un fichier lisible par d'autres, comme ssh.
+func loadPrivate(path string, warn io.Writer) (ed25519.PrivateKey, error) {
 	st, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -139,6 +161,13 @@ func loadPrivate(path string) (ed25519.PrivateKey, error) {
 		return nil, err
 	}
 	lines := strings.Fields(string(b))
+	if len(lines) > 0 && lines[0] == sealedHeader {
+		phrase, err := askPhrase("Phrase secrète de " + filepath.Base(path) + " : ")
+		if err != nil {
+			return nil, err
+		}
+		return openKey(lines, phrase)
+	}
 	if len(lines) != 2 || lines[0] != keyHeader {
 		return nil, errors.New("fichier de clé privée illisible (format inattendu)")
 	}
@@ -146,10 +175,11 @@ func loadPrivate(path string) (ed25519.PrivateKey, error) {
 	if err != nil || len(seed) != ed25519.SeedSize {
 		return nil, errors.New("fichier de clé privée illisible (graine invalide)")
 	}
+	fmt.Fprintf(warn, "Attention : %s n'a pas de phrase secrète, quiconque le copie peut signer. Pour le protéger : oqsign protect -key %s -out NOUVEAU_FICHIER\n", path, path)
 	return ed25519.NewKeyFromSeed(seed), nil
 }
 
-func cmdPubkey(args []string, out io.Writer) error {
+func cmdPubkey(args []string, out, warn io.Writer) error {
 	fs := newFlags("pubkey")
 	path := fs.String("key", "", "fichier de clé privée")
 	if err := fs.Parse(args); err != nil {
@@ -158,7 +188,7 @@ func cmdPubkey(args []string, out io.Writer) error {
 	if *path == "" {
 		return errors.New("pubkey : -key FICHIER obligatoire")
 	}
-	priv, err := loadPrivate(*path)
+	priv, err := loadPrivate(*path, warn)
 	if err != nil {
 		return err
 	}
@@ -181,7 +211,7 @@ func checkARM32(b []byte) error {
 	return nil
 }
 
-func cmdSign(args []string, out io.Writer) error {
+func cmdSign(args []string, out, warn io.Writer) error {
 	fs := newFlags("sign")
 	key := fs.String("key", "", "fichier de clé privée")
 	in := fs.String("in", "", "binaire à publier (ELF ARM 32 bits)")
@@ -191,6 +221,7 @@ func cmdSign(args []string, out io.Writer) error {
 	minSeq := fs.Int64("min-seq", 0, "plus petit seq installé qui peut passer directement à celui-ci")
 	asset := fs.String("asset", "", "nom du fichier dans la release (défaut : nom du binaire)")
 	outdir := fs.String("outdir", ".", "dossier où écrire update.json et update.json.sig")
+	allowJump := fs.Bool("allow-jump", false, "accepter un numéro bien plus grand que celui de la dernière version publiée")
 	issued := fs.String("issued-at", "", "date RFC 3339 (défaut : maintenant)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -203,7 +234,10 @@ func cmdSign(args []string, out io.Writer) error {
 	if *seq < 1 {
 		return errors.New("sign : -seq N obligatoire (entier >= 1)")
 	}
-	priv, err := loadPrivate(*key)
+	if *seq > lastPublishedSeq+maxJump && !*allowJump {
+		return fmt.Errorf("sign : le numéro %d est trop loin de la dernière version publiée connue d'oqsign (%d). Publié par erreur, il ferait refuser tous les numéros plus petits. S'il est voulu, ajouter -allow-jump", *seq, lastPublishedSeq)
+	}
+	priv, err := loadPrivate(*key, warn)
 	if err != nil {
 		return err
 	}

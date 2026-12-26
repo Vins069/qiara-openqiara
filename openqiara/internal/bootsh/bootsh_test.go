@@ -94,11 +94,16 @@ func TestKeepsTheFirstBackup(t *testing.T) {
 	same(t, u.Backup, "older")
 }
 
-// The embedded script must not be listed as an older one, and must be whole.
+// The embedded script must not be listed as an older one (the last published
+// is fine: a version may keep its boot.sh, as V20 does), and must be whole.
 func TestEmbedded(t *testing.T) {
 	t.Logf("boot.sh of this version: %s", sum(scripts.CameraBoot))
-	if v, ok := Published[sum(scripts.CameraBoot)]; ok {
-		t.Fatalf("the embedded boot.sh is %s's", v)
+	last := 0
+	for _, v := range Published {
+		last = max(last, number(v))
+	}
+	if v, ok := Published[sum(scripts.CameraBoot)]; ok && number(v) != last {
+		t.Fatalf("the embedded boot.sh is %s's, the last published is V%d's", v, last)
 	}
 	if !bytes.HasPrefix(scripts.CameraBoot, []byte("#!/bin/bash\n")) || len(scripts.CameraBoot) < 10000 {
 		t.Fatal("embedded boot.sh damaged")

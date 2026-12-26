@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -55,10 +56,13 @@ func TestKeygenKeepsPrivateKeyPrivate(t *testing.T) {
 		t.Fatalf("droits du fichier : %v %v", st, err)
 	}
 	raw, _ := os.ReadFile(key)
-	seed := strings.Fields(string(raw))[1]
-	priv, err := loadPrivate(key)
+	priv, err := loadPrivate(key, io.Discard)
 	if err != nil {
 		t.Fatal(err)
+	}
+	seed := base64.StdEncoding.EncodeToString(priv.Seed())
+	if strings.Contains(string(raw), seed) {
+		t.Error("la clé privée est en clair dans son fichier")
 	}
 	full := base64.StdEncoding.EncodeToString(priv)
 	for _, s := range []string{seed, full} {
@@ -108,7 +112,7 @@ func TestSignAndVerifyRoundTrip(t *testing.T) {
 	}
 	mb, _ := os.ReadFile(filepath.Join(outdir, "update.json"))
 	sb, _ := os.ReadFile(filepath.Join(outdir, "update.json.sig"))
-	priv, _ := loadPrivate(key)
+	priv, _ := loadPrivate(key, io.Discard)
 	// ce que la caméra accepte (même code que sigupdate.Updater)
 	m, err := sigupdate.Verify([]ed25519.PublicKey{priv.Public().(ed25519.PublicKey)}, mb, sb)
 	if err != nil || m.Seq != 17 || m.Asset != "openqiarad-claude-v17" || m.Channel != "stable" || m.Size != 1_200_000 {

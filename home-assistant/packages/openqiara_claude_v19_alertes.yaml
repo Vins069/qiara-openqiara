@@ -9,7 +9,7 @@
 #   4. aucun mot de passe n'est réglé sur la page de la caméra.
 # Chaque alerte s'efface d'elle-même quand la situation est rétablie.
 #
-# Il faut la version V19 sur la caméra : avant, une mise à jour désactivée restait affichée « À jour », et l'entité
+# Il faut la version V19 ou une plus récente sur la caméra : avant, une mise à jour désactivée restait affichée « À jour », et l'entité
 # « Page sans mot de passe » n'existait pas (les alertes 1 et 4 ne se déclencheraient jamais).
 #
 # Installation (même principe que les autres paquets) :

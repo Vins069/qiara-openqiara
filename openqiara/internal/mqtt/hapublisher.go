@@ -1,17 +1,23 @@
 package mqtt
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/url"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/eclipse/paho.mqtt.golang/packets"
 
 	"github.com/caligone/openqiara/internal/camera"
 )
@@ -41,6 +47,9 @@ const (
 	statusOnline  = "online"
 	statusOffline = "offline"
 )
+
+// errUnanswered: sent, or about to be, and not confirmed by the broker.
+var errUnanswered = errors.New("mqtt publish timeout")
 
 // statusTopic is where the camera says whether it is on the broker.
 func statusTopic(prefix string) string { return prefix + "/status" }
@@ -90,6 +99,76 @@ type HAPublisher struct {
 	// them while Connect may still hold mu.
 	subsMu sync.Mutex
 	subs   map[string]subscription
+
+	sockMu  sync.Mutex
+	sockets []syscall.RawConn // the connections to the broker still open, for cutLink (sockMu)
+
+	lostMu sync.Mutex
+	lost   *lostOrder // the orders to report as lost, nil for none (lostMu)
+
+	haStopped atomic.Bool // see SetHAStopped
+
+	missedMu   sync.Mutex
+	missed     missedChanges // (missedMu) the sensors' changes to report (missed.go)
+	missedSend sync.Mutex    // held while reporting them
+	missedFile *missedFile   // what is not reported yet, on the card (set before Connect)
+
+	liveSensors func() []camera.Sensor // see SetSensors; nil: not known
+
+	unsaved atomic.Bool // the alarm's state is not on the card (PublishAlarmSaved)
+
+	panel *alarmPanel // the alarm panel, announced or removed at each connection (set before Connect)
+
+	waitMu  sync.Mutex
+	waiting []*pending // what the broker has not confirmed, oldest first (see publish)
+}
+
+// pending is a message kept until the broker confirms it.
+type pending struct {
+	topic   string
+	payload []byte
+	retain  bool
+	token   mqtt.Token // its last sending, nil before the first
+	conn    int64      // the connection it was sent on
+}
+
+// done: confirmed. due: to send on this connection (never sent on it, or refused).
+func (m *pending) done() bool { return m.token != nil && isDone(m.token) && m.token.Error() == nil }
+func (m *pending) due(conn int64) bool {
+	return m.token == nil || m.conn != conn || isDone(m.token) && m.token.Error() != nil
+}
+
+func isDone(t mqtt.Token) bool {
+	select {
+	case <-t.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+// noReplay is paho's reserve of unconfirmed messages, without our
+// publications: paho sends its reserve again on the next connection, in no
+// order. An alarm order must never go out late, and a state sent out of
+// order leaves a wrong last value. What must go out again is in waiting.
+type noReplay struct{ mqtt.Store }
+
+func (s noReplay) Put(key string, m packets.ControlPacket) {
+	if _, ok := m.(*packets.PublishPacket); ok && strings.HasPrefix(key, "o.") {
+		return
+	}
+	s.Store.Put(key, m)
+}
+
+// kept is how many unconfirmed values of a topic are kept for the next
+// connection: the last one, that is what a state is. What is not retained
+// keeps a few, being said once. The state of a sensor (PublishState) and its
+// notices (PublishNotice) keep none.
+func kept(retain bool) int {
+	if retain {
+		return 1
+	}
+	return 8
 }
 
 type subscription struct {
@@ -125,6 +204,11 @@ func (p *HAPublisher) Connect(ctx context.Context, cfg Config, sensors []camera.
 	}
 	p.prefix = prefix
 	p.sensors = sensors
+	p.forgetLast(func(id int, v lastValue) bool { // removed while the program was stopped
+		return !slices.ContainsFunc(sensors, func(s camera.Sensor) bool {
+			return s.ID == id && (s.Type == "PIR") == v.motion
+		})
+	})
 	p.cfg = cfg
 	p.probeOnce.Do(func() { go p.probeBroker(ctx, cfg.Broker) })
 
@@ -137,7 +221,11 @@ func (p *HAPublisher) Connect(ctx context.Context, cfg Config, sensors []camera.
 		// use it as their availability; the alarm's sensors do not, on
 		// purpose).
 		SetWill(statusTopic(prefix), statusOffline, qos, retained).
-		SetCleanSession(false).
+		// A session of its own for each connection: a kept one has the broker
+		// store the QoS 1 orders given while the camera is away and deliver
+		// them, late, when it comes back. The subscriptions are sent again on
+		// every connection anyway (resubscribe).
+		SetCleanSession(true).
 		SetAutoReconnect(true).
 		// ConnectRetry rearms reconnection even when the very first Connect()
 		// fails (broker down at boot after a power cut). Without it, paho gives
@@ -153,6 +241,11 @@ func (p *HAPublisher) Connect(ctx context.Context, cfg Config, sensors []camera.
 		// paho's keepalive goroutine wedged with no lost-connection callback.
 		SetKeepAlive(keepAlive).
 		SetConnectTimeout(connectTimeout).
+		SetStore(noReplay{mqtt.NewMemoryStore()}).
+		// A full send buffer holds a publication back 30 s by default, long
+		// enough for it to go out on the next connection.
+		SetWriteTimeout(publishTimeout).
+		SetDialer(&net.Dialer{Timeout: 30 * time.Second, Control: p.newSocket}).
 		SetConnectionLostHandler(func(_ mqtt.Client, err error) {
 			p.linkUp.Store(false)
 			p.log.Warn("mqtt connection lost", "error", err)
@@ -165,8 +258,16 @@ func (p *HAPublisher) Connect(ctx context.Context, cfg Config, sensors []camera.
 			p.linkUp.Store(true)
 			p.reconnects.Add(1)
 			p.diagReset.Store(true)
-			p.republishDiscovery(ctx)
+			// Home Assistant's "online" may have come while we were away. Before
+			// the subscription: an "offline" heard from now on is news.
+			p.haStopped.Store(false)
+			// The orders first: the broker keeps none for us (clean session),
+			// and the announcements below take seconds on a poor Wi-Fi.
 			p.resubscribe()
+			p.republishDiscovery(ctx)
+			p.resend()
+			p.publishLostOrder()
+			p.publishMissed()
 			p.mu.Lock()
 			fn := p.onConnect
 			p.mu.Unlock()
@@ -301,6 +402,8 @@ func (p *HAPublisher) republishDiscovery(ctx context.Context) {
 	}
 
 	p.PublishNoticeDiscovery(ctx)
+	p.publishAlarmPanel(ctx)
+	p.publishMissedDiscovery(ctx)
 
 	shutterTopic, shutterPayload := ShutterDiscoveryPayload(p.prefix)
 	if err := p.publish(ctx, shutterTopic, shutterPayload, retained); err != nil {
@@ -375,8 +478,7 @@ func (p *HAPublisher) Subscribe(topic string, handler func(topic string, payload
 
 // subscribe registers a subscription, re-sent on every (re)connection, and
 // sends it right away if the connection is open. paho never re-sends a
-// SUBSCRIBE by itself: CleanSession=false counts on the broker keeping the
-// session, which a broker restarted without persistence doesn't (#59).
+// SUBSCRIBE by itself, and the broker keeps no session of ours (#59).
 func (p *HAPublisher) subscribe(topic string, qos byte, handler mqtt.MessageHandler) {
 	if p.client == nil {
 		p.log.Warn("MQTT client nil, cannot subscribe", "topic", topic)
@@ -457,7 +559,9 @@ func (p *HAPublisher) SetupShutterCommandHandler(callback func(open bool), logge
 	})
 }
 
-// PublishState sends a sensor state update to MQTT.
+// PublishState sends a sensor state update to MQTT, now or never: sent
+// later, an opening long past could set Alarmo off. On the next connection,
+// main publishes the state of the moment (SetOnConnect).
 func (p *HAPublisher) PublishState(ctx context.Context, sensor camera.Sensor) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -489,8 +593,7 @@ func (p *HAPublisher) PublishState(ctx context.Context, sensor camera.Sensor) er
 		p.tempSeen[sensor.ID] = &t
 		p.tempMu.Unlock()
 	}
-	topic := stateTopic(p.prefix, sensor.ID)
-	return p.publish(ctx, topic, payload, retained)
+	return p.publishNow(stateTopic(p.prefix, sensor.ID), payload, retained)
 }
 
 // PublishDiscovery sends HA auto-discovery config for a sensor.
@@ -532,6 +635,7 @@ func (p *HAPublisher) RemoveDiscovery(ctx context.Context, sensorID int) error {
 	_ = p.publish(ctx, fmt.Sprintf("homeassistant/event/openqiara_%d_notice/config", sensorID), []byte{}, retained)
 	_ = p.publish(ctx, fmt.Sprintf("homeassistant/binary_sensor/openqiara_%d_reachable/config", sensorID), []byte{}, retained)
 	_ = p.publish(ctx, batteryLowTopic(sensorID), []byte{}, retained)
+	p.forgetLast(func(id int, _ lastValue) bool { return id == sensorID })
 	// Also clear the state topic
 	_ = p.publish(ctx, fmt.Sprintf("%s/sensor/%d/state", p.prefix, sensorID), []byte{}, retained)
 	return nil
@@ -650,14 +754,67 @@ func (p *HAPublisher) PublishRaw(ctx context.Context, topic string, payload []by
 // message to every subscriber that connects, so a retained ARM_AWAY makes
 // Alarmo re-arm itself from a stale value on each Home Assistant restart —
 // observed re-arming, and once triggering the siren.
-func (p *HAPublisher) PublishCommand(ctx context.Context, topic string, payload []byte) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.publish(ctx, topic, payload, notRetained)
+//
+// An error means that it is forgotten: it will not go out later. Without
+// p.mu, so that it never waits behind another publication.
+func (p *HAPublisher) PublishCommand(_ context.Context, topic string, payload []byte) error {
+	return p.publishNow(topic, payload, notRetained)
+}
+
+// publishNow sends a message that must not arrive late: unanswered, it is
+// thrown away with the connection.
+func (p *HAPublisher) publishNow(topic string, payload []byte, retain bool) error {
+	open := p.openSockets() // not the next connection, up perhaps by the time we give up
+	err := p.publishOnce(topic, payload, retain)
+	if errors.Is(err, errUnanswered) {
+		p.cutLink(open)
+	}
+	return err
+}
+
+// newSocket prepares a connection to the broker. Closed, by paho or by
+// cutLink, it throws away what it has not sent (zero linger): the kernel
+// would go on trying for minutes and deliver an order given up long ago.
+// States lose nothing, they wait here until confirmed (publish).
+func (p *HAPublisher) newSocket(_, _ string, c syscall.RawConn) error {
+	open := p.openSockets()
+	p.sockMu.Lock()
+	p.sockets = append(open, c)
+	p.sockMu.Unlock()
+	_ = c.Control(func(fd uintptr) { // without it the connection still works
+		_ = syscall.SetsockoptLinger(int(fd), syscall.SOL_SOCKET, syscall.SO_LINGER, &syscall.Linger{Onoff: 1})
+	})
+	return nil
+}
+
+// openSockets are the connections to the broker not closed yet: one, or two
+// while a name with two addresses is dialed.
+func (p *HAPublisher) openSockets() []syscall.RawConn {
+	p.sockMu.Lock()
+	defer p.sockMu.Unlock()
+	var open []syscall.RawConn
+	for _, c := range p.sockets {
+		if c.Control(func(uintptr) {}) == nil {
+			open = append(open, c)
+		}
+	}
+	return open
+}
+
+// cutLink drops the connections on which a message went unanswered: it may
+// still sit in the kernel, which would deliver it as soon as the Wi-Fi comes
+// back. paho reads the end, closes the socket (see newSocket) and connects
+// again by itself.
+func (p *HAPublisher) cutLink(open []syscall.RawConn) {
+	p.log.Warn("mqtt: message unanswered, connection dropped so that it cannot go out late")
+	for _, c := range open {
+		_ = c.Control(func(fd uintptr) { _ = syscall.Shutdown(int(fd), syscall.SHUT_RDWR) })
+	}
 }
 
 // Close disconnects the MQTT client.
 func (p *HAPublisher) Close() error {
+	p.keepMissedNow()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -673,21 +830,106 @@ func (p *HAPublisher) Close() error {
 // StatusTopic is the topic that says whether the camera is on the broker.
 func (p *HAPublisher) StatusTopic() string { return statusTopic(p.prefix) }
 
-// publish sends a message and respects context cancellation.
+// publish sends a message, at once or not at all: with the connection down
+// it fails without waiting (IsConnectionOpen: IsConnected stays true while
+// paho retries), and what is kept goes out on the next connection.
 func (p *HAPublisher) publish(_ context.Context, topic string, payload []byte, retain bool) error {
-	if p.client == nil || !p.client.IsConnected() {
+	p.keep(&pending{topic: topic, payload: payload, retain: retain}, kept(retain))
+	return p.sendWaiting(topic)
+}
+
+// keep adds a message to those waiting, within the n last of its topic. A
+// state said twice in a row counts once.
+func (p *HAPublisher) keep(m *pending, n int) {
+	p.waitMu.Lock()
+	defer p.waitMu.Unlock()
+	last := true
+	for i := len(p.waiting) - 1; i >= 0 && last; i-- {
+		if w := p.waiting[i]; w.topic == m.topic {
+			if m.retain && w.token == nil && bytes.Equal(w.payload, m.payload) {
+				return
+			}
+			last = false
+		}
+	}
+	p.waiting = append(p.waiting, m)
+	for i := len(p.waiting) - 1; i >= 0; i-- {
+		if p.waiting[i].topic != m.topic {
+			continue
+		}
+		if n--; n < 0 {
+			p.waiting = slices.Delete(p.waiting, i, i+1)
+		}
+	}
+}
+
+// sendWaiting sends what waits on a topic, in order, and forgets what the
+// broker confirms.
+func (p *HAPublisher) sendWaiting(topic string) error {
+	var last mqtt.Token // copied under the lock: resend may replace it
+	p.waitMu.Lock()
+	open := p.client != nil && p.client.IsConnectionOpen()
+	if open {
+		conn := p.reconnects.Load()
+		for _, m := range p.waiting {
+			if m.topic != topic || m.done() {
+				continue
+			}
+			if m.due(conn) {
+				m.token, m.conn = p.client.Publish(topic, qos, m.retain, m.payload), conn
+			}
+			last = m.token
+		}
+	}
+	p.waitMu.Unlock()
+	if !open {
 		return fmt.Errorf("mqtt client not connected")
 	}
+	if last == nil {
+		return nil // sent and confirmed by resend meanwhile
+	}
+	err := p.confirmed(last, topic)
+	p.waitMu.Lock()
+	p.waiting = slices.DeleteFunc(p.waiting, (*pending).done)
+	p.waitMu.Unlock()
+	return err
+}
 
-	token := p.client.Publish(topic, qos, retain, payload)
+// resend sends all that waits, on a new connection.
+func (p *HAPublisher) resend() {
+	p.waitMu.Lock()
+	var topics []string
+	for _, m := range p.waiting {
+		if !slices.Contains(topics, m.topic) {
+			topics = append(topics, m.topic)
+		}
+	}
+	p.waitMu.Unlock()
+	for _, topic := range topics {
+		if err := p.sendWaiting(topic); err != nil {
+			p.log.Warn("mqtt: still not sent", "topic", topic, "error", err)
+		}
+	}
+}
+
+// publishOnce sends a message and keeps nothing of it.
+func (p *HAPublisher) publishOnce(topic string, payload []byte, retain bool) error {
+	if p.client == nil || !p.client.IsConnectionOpen() {
+		return fmt.Errorf("mqtt client not connected")
+	}
+	return p.confirmed(p.client.Publish(topic, qos, retain, payload), topic)
+}
+
+// confirmed waits for the broker's answer, publishTimeout at most.
+func (p *HAPublisher) confirmed(token mqtt.Token, topic string) error {
 	if !token.WaitTimeout(publishTimeout) {
-		return fmt.Errorf("mqtt publish timeout on %s", topic)
+		return fmt.Errorf("%w on %s", errUnanswered, topic)
 	}
 	if err := token.Error(); err != nil {
 		return fmt.Errorf("mqtt publish %s: %w", topic, err)
 	}
 
-	p.log.Debug("mqtt published", "topic", topic, "size", len(payload))
+	p.log.Debug("mqtt published", "topic", topic)
 	return nil
 }
 

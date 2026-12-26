@@ -6,12 +6,16 @@
 #
 #   python3 essais/page-web/essai-page.py [chemin de index.html]
 #
-# Il faut Python 3 et Playwright avec Chromium (pip install playwright ; playwright install chromium).
+# Il faut Python 3 et Playwright avec Chromium (pip install playwright ; playwright install chromium). Avec Go, la page
+# est aussi servie par le vrai serveur, pour l'essai du cadre.
 # Code de sortie : 0 si tout passe, 1 sinon. Cet essai n'est pas lancé par « go test ».
 import http.server
 import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 
 from playwright.sync_api import sync_playwright
@@ -39,8 +43,10 @@ class Camera(http.server.BaseHTTPRequestHandler):
         S['gets'].append(p)
         if p == '/':
             return self.out(HTML, typ='text/html; charset=utf-8')
+        if p == '/piege':
+            return self.out(S['piege'], typ='text/html; charset=utf-8')
         if p.endswith('/config'):
-            return self.out({'mqtt': {'broker': 'tcp://h:1883'}, 'homekit': {}, 'alarm': {}, 'web': {'enabled': True},
+            return self.out({'mqtt': {'broker': 'tcp://h:1883'}, 'homekit': {}, 'alarm': S.get('alarme', {}), 'web': {'enabled': True},
                              'update': {'auto': False}, 'admin': {}})
         if p.endswith('/update/signed'):
             if S['mode'] != 'claude':
@@ -52,10 +58,12 @@ class Camera(http.server.BaseHTTPRequestHandler):
                 r['boot_script'] = S['boot']
                 r['boot_script_state'] = S.get('boot_etat', 'disponible')
             return self.out(r)
+        if p.endswith('/api/v1/alarm'):
+            return self.out({'state': S.get('etat', 'disarmed')})
         if p.endswith('/api/v1/update'):
             # ce que répond la V19 sans interroger GitHub : rien à proposer
             return self.out({'current': 'v19', 'latest': {}, 'update_needed': False, 'checked_at': ''})
-        self.out({} if 'sensors' not in p else [])
+        self.out({} if 'sensors' not in p else S.get('capteurs', []))
 
     def do_PUT(self):
         n = int(self.headers.get('Content-Length', 0))
@@ -68,7 +76,9 @@ class Camera(http.server.BaseHTTPRequestHandler):
                 S['on'] = b['enabled']
             if 'boot_script' in b:
                 S['boot'] = b['boot_script']
-        self.out({})
+        if self.path.endswith('/commands/alarm') and S.get('refus'):
+            return self.out({'error': S['refus']}, 503)
+        self.out(S.get('reponses', {}).get(self.path.split('/api/v1')[-1], {}))
 
     do_POST = do_PUT
 
@@ -199,6 +209,101 @@ with sync_playwright() as pw:
     g.evaluate('loadConfig()')
     g.wait_for_timeout(300)
     dit('retour à la normale', valeur(g) == 'true' and not g.evaluate("document.getElementById('cfg-update-auto').disabled"))
+
+    # --- libellé de capteur piégé (X-07) : un nom ne s'exécute jamais ---
+    for lab in ['Porte', '" onmouseover=window.__x=1 a="', '" autofocus tabindex=0 onfocus=window.__x=1 a="',
+                "');window.__x=1;('", '<img src=x onerror=window.__x=1>', '\\\');window.__x=1//']:
+        S['capteurs'] = [{'id': 7, 'type': 'DWS', 'label': lab, 'open': False, 'reachable': True, 'battery': 90}]
+        S['puts'] = []
+        g = nav.new_page()
+        questions = []
+        g.on('dialog', lambda d: (questions.append((d.message, d.default_value)), d.accept('Nouveau nom')))
+        g.goto(URL)
+        g.wait_for_timeout(500)
+        g.evaluate("document.querySelectorAll('#sensors-list *').forEach(e => e.dispatchEvent(new MouseEvent('mouseover', {bubbles: true})))")
+        dit('libellé %r : rien ne s’exécute' % lab, not g.evaluate('window.__x || 0'))
+        dit('libellé %r : affiché tel quel' % lab, g.evaluate("document.querySelector('#sensors-list .card-title').textContent") == lab)
+        g.click('[title=Renommer]')
+        g.wait_for_timeout(300)
+        dit('libellé %r : « Renommer » le propose et envoie le nouveau' % lab,
+            questions == [('Nouveau nom du capteur :', lab)] and ('/sensors/7', {'label': 'Nouveau nom'}) in S['puts']
+            and not g.evaluate('window.__x || 0'))
+        g.close()
+    S.pop('capteurs')
+
+    # --- l'alarme dit vrai (G-02, G-03) ---
+    def averti(g):
+        return g.evaluate("(e => !!e && e.style.display !== 'none')(document.getElementById('alarm-restart'))")
+
+    S.update(puts=[], etat='disarmed')
+    g = page()
+    enregistrer(g)
+    dit('enregistrer sans rien changer : aucun redémarrage demandé', texte(g, 'cfg-msg') == 'Configuration sauvegardée.')
+    dit('mode en service : pas d’avertissement', not averti(g))
+    S['refus'] = 'ordre non transmis : essai'
+    g.click('[data-tab=alarm]')
+    g.click("button[onclick=\"setAlarm('arm_away')\"]")
+    g.wait_for_timeout(300)
+    dit('ordre non transmis : erreur affichée, pas « armée »',
+        'non transmis' in texte(g, 'alarm-msg') and texte(g, 'alarm-state-label') == 'Désarmé')
+    S.pop('refus')
+    S['reponses'] = {'/config/alarm': {'ok': True, 'restart_required': True}, '/config/mqtt': {'ok': True, 'reboot_required': True}}
+    enregistrer(g)
+    m = texte(g, 'cfg-msg')
+    dit('mode changé : redémarrage demandé, et « rien ne s’arme avant »', 'Redémarrez' in m and 'MQTT' in m and 'rien ne s’arme avant' in m)
+    dit('mode changé : averti dans l’onglet Alarme', averti(g))
+    S.pop('reponses')
+    S['alarme'] = {'mode': 'standalone', 'restart_required': True}
+    dit('page rouverte avant le redémarrage : toujours averti', averti(page()))
+    S.pop('alarme')
+
+    # --- la page servie par le vrai serveur : dans un cadre d'un autre site (X-08, D-005) ---
+    def cadre(permis):
+        """(la page est-elle dans le cadre, ordres reçus par la caméra après un clic sur « Désarmer » dans le cadre,
+        ordres reçus depuis la page ouverte normalement)"""
+        p = subprocess.Popen([SERVEUR, '-test.run', 'TestPageServie'], cwd=WEB, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             text=True, env=dict(os.environ, OQ_CADRE='1' if permis else ''))
+        adresse, ordres = None, []
+        for l in p.stdout:
+            if l.startswith('PAGE '):
+                adresse = 'http://%s/' % l.split()[1]
+                break
+        if not adresse:
+            return None, [], []
+        threading.Thread(target=lambda: [ordres.append(l.split()[1]) for l in p.stdout if l.startswith('ORDRE ')], daemon=True).start()
+        S['piege'] = ('<h1>Autre site</h1><iframe src="%s" style="width:1000px;height:900px"></iframe>' % adresse).encode()
+        g = nav.new_page(viewport={'width': 1100, 'height': 1000})
+        g.goto(URL.replace('127.0.0.1', 'localhost') + 'piege')  # localhost et 127.0.0.1 : deux sites différents
+        g.wait_for_timeout(1000)
+        dedans = [f for f in g.frames if f != g.main_frame and f.query_selector('#tab-alarm')]
+        if dedans:
+            dedans[0].click('[data-tab=alarm]')
+            dedans[0].click("button[onclick=\"setAlarm('disarm')\"]")
+            g.wait_for_timeout(500)
+        caches = list(ordres)
+        g.close()
+        g = nav.new_page()
+        g.goto(adresse)
+        g.click('[data-tab=alarm]')
+        g.click("button[onclick=\"setAlarm('disarm')\"]")
+        g.wait_for_timeout(500)
+        g.close()
+        p.stdin.close()
+        p.wait(20)
+        return bool(dedans), caches, ordres[len(caches):]
+
+    if shutil.which('go'):
+        WEB = os.path.join(ICI, '..', '..', 'openqiara', 'internal', 'web')
+        tmp = tempfile.TemporaryDirectory()
+        SERVEUR = os.path.join(tmp.name, 'page-servie')
+        subprocess.run(['go', 'test', '-tags', 'essaipage', '-c', '-o', SERVEUR, '.'], cwd=WEB, check=True)
+        dedans, caches, francs = cadre(False)
+        dit('autre site : la page ne s’affiche pas dans un cadre, aucun clic détourné', dedans is False and caches == [])
+        dit('la page ouverte normalement commande toujours l’alarme', francs == ['disarm'])
+        dedans, _, francs = cadre(True)
+        dit('web.allow_framing : le cadre est permis, la page commande toujours', dedans is True and francs == ['disarm'])
+    else:
+        print('ignoré : Go absent, la page dans un cadre n’est pas essayée')
     nav.close()
 
 print('%d échec(s)' % echecs)

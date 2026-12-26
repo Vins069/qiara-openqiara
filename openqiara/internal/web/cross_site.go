@@ -25,7 +25,8 @@ import (
 //     la page désarme l'alarme et lit les codes du clavier, et répondait à
 //     toute adresse, IPv6 publique de la caméra comprise. Seule l'adresse de la
 //     connexion est lue, jamais un en-tête comme X-Forwarded-For. Avec un mot
-//     de passe, rien ne change.
+//     de passe, rien ne change. V20 : la plupart sont coupées dès l'acceptation
+//     (accept.go) ; ce contrôle-ci vaut pour les connexions déjà ouvertes.
 func (s *Server) blockOtherSites(next http.Handler) http.Handler {
 	crossOrigin := http.NewCrossOriginProtection()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +38,7 @@ func (s *Server) blockOtherSites(next http.Handler) http.Handler {
 		open := !s.store.Get().Admin.AuthEnabled()
 		if open {
 			if from, home := s.home.Remote(r.RemoteAddr); !home {
-				s.noteOutsider(from.String(), r.URL.Path)
+				s.noteOutsider(from.String(), r.URL.Path, "no admin password is set")
 				who := ""
 				if from.IsValid() {
 					who = " (votre adresse : " + from.String() + ")"
@@ -83,7 +84,7 @@ func homeName(hostPort string) bool {
 // noteOutsider dit au journal une demande refusée parce qu'elle vient d'hors
 // de la maison, une ligne par minute au plus (avec le nombre de refus depuis
 // la précédente) : un balayage d'Internet ne doit pas remplir le journal.
-func (s *Server) noteOutsider(from, path string) {
+func (s *Server) noteOutsider(from, path, why string) {
 	n := s.outsiders.Add(1)
 	now := time.Now().Unix()
 	last := s.outsiderSaid.Load()
@@ -91,5 +92,5 @@ func (s *Server) noteOutsider(from, path string) {
 		return
 	}
 	s.outsiders.Add(-n)
-	s.log.Warn("request from outside the home network refused: no admin password is set", "from", from, "path", path, "refused", n)
+	s.log.Warn("request from outside the home network refused: "+why, "from", from, "path", path, "refused", n)
 }

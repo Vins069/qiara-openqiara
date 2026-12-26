@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -121,7 +122,38 @@ type HlcamdKeeper struct {
 	saidWait   bool
 	saidStuck  bool
 	saidState  bool
-	saidCustom bool // « pas de repli, boot.sh personnel » déjà dit au journal
+	noFallback int // regards de suite sans repli permis (boot.sh personnel)
+
+	// OnReport est appelé quand Report a changé. Il ne doit pas attendre.
+	OnReport func()
+	repMu    sync.Mutex
+	rep      KeeperReport
+}
+
+// KeeperReport : ce que le gardien a fait depuis le démarrage de la caméra,
+// pour Home Assistant (V20, D-002, E1-14).
+type KeeperReport struct {
+	Restarts  int    // relances de hlcamd
+	Reason    string // le dernier geste, en clair
+	NoPicture bool   // un hlcamd relancé n'a pas donné d'image : arrêté, et aucun autre n'est là depuis
+}
+
+// Report rend le compte rendu du moment.
+func (k *HlcamdKeeper) Report() KeeperReport {
+	k.repMu.Lock()
+	defer k.repMu.Unlock()
+	return k.rep
+}
+
+func (k *HlcamdKeeper) report(change func(*KeeperReport)) {
+	k.repMu.Lock()
+	before := k.rep
+	change(&k.rep)
+	changed := k.rep != before
+	k.repMu.Unlock()
+	if changed && k.OnReport != nil {
+		k.OnReport()
+	}
 }
 
 // NewHlcamdKeeper returns a keeper with the camera's paths and delays.
@@ -180,11 +212,14 @@ func (k *HlcamdKeeper) tick(ctx context.Context) {
 		if !k.goneSince.IsZero() {
 			k.Log.Info("hlcamd running", "pid", pid)
 		}
-		k.goneSince, k.saidWait, k.saidPause, k.saidCustom = time.Time{}, false, false, false
+		k.goneSince, k.saidWait, k.saidPause, k.noFallback = time.Time{}, false, false, 0
 		// Un autre hlcamd que l'aveugle tourne : cette panne-là est finie, le
 		// drapeau ne doit pas servir à la suivante.
 		if b := k.blind.Load(); b != 0 && int(b) != pid {
 			k.blind.CompareAndSwap(b, 0)
+		}
+		if int(k.blind.Load()) != pid {
+			k.report(func(r *KeeperReport) { r.NoPicture = false })
 		}
 		k.remember(pid)
 		if pid != k.pid {
@@ -223,14 +258,19 @@ func (k *HlcamdKeeper) tick(ctx context.Context) {
 		if !k.saidBudget {
 			k.saidBudget = true
 			k.Log.Error("hlcamd still gone: not started again for now", "starts", len(k.starts), "window", k.Window)
+			if r := k.Report(); !r.NoPicture {
+				k.report(func(r *KeeperReport) {
+					r.Reason = "vidéo arrêtée : plus relancée pour l'instant, trop de relances en une heure"
+				})
+			}
 		}
 		return
 	}
 	k.saidBudget = false
 	argv, env, err := k.command()
 	if errors.Is(err, errNoFallback) {
-		if !k.saidCustom { // une fois par absence
-			k.saidCustom = true
+		// Deux regards avant de le dire : boot.sh est peut-être en cours de copie (RC-04).
+		if k.noFallback++; k.noFallback == 2 { // une fois par absence
 			k.Log.Warn("hlcamd not started again: no command line was kept since the camera started (one is kept once its hlcamd has run long enough), and boot.sh is not a script published by this distribution (or cannot be read), so the line it would use is not known. Nothing is done, as before V19", "kept_after", k.MinUptime)
 		}
 		return
@@ -247,11 +287,17 @@ func (k *HlcamdKeeper) tick(ctx context.Context) {
 		return
 	}
 	k.starts = append(k.starts, now)
+	k.report(func(r *KeeperReport) {
+		r.Restarts++
+		r.Reason = "vidéo arrêtée : relancée"
+	})
 	k.save()          // avant le lancement : une relance comptée ne s'oublie pas
 	k.goneSince = now // a full AbsentFor before the next try
+	k.noteStart(argv)
 	pid, err = k.start(argv, env)
 	if err != nil {
 		k.Log.Error("hlcamd not started", "error", err)
+		k.report(func(r *KeeperReport) { r.Reason = "vidéo arrêtée : relance impossible (" + err.Error() + ")" })
 		return
 	}
 	k.ours = pid
@@ -281,6 +327,12 @@ func (k *HlcamdKeeper) started(ctx context.Context, pid int, ours bool) {
 		}
 		k.Log.Error("hlcamd started again but no picture: stopped, the camera's restart is left to Qiara Plus", "pid", pid, "error", err)
 		k.blind.Store(int64(pid))
+		// Dit avant l'arrêt : Home Assistant doit l'apprendre avant que le
+		// surveillant ne redémarre la caméra.
+		k.report(func(r *KeeperReport) {
+			r.NoPicture = true
+			r.Reason = "vidéo relancée mais sans image (" + err.Error() + ") : arrêtée, la caméra va redémarrer"
+		})
 		if err := k.signal(pid, syscall.SIGTERM); err != nil {
 			k.Log.Error("hlcamd not stopped", "pid", pid, "error", err)
 		}
@@ -387,6 +439,21 @@ func nulList(b []byte) []string {
 	return strings.Split(s, "\x00")
 }
 
+// sessionVars : ce qu'une session SSH ou un terminal ajoute à l'environnement
+// de qui lance hlcamd à la main. hlcamd n'en a que faire, et l'adresse du PC ou
+// le nom de la clé n'ont pas à rester dans StateFile, qu'on joindrait à un
+// ticket (V20, G-14). Une liste de ce qu'on retire, et non de ce qu'on garde :
+// une variable du constructeur ne doit pas disparaître.
+var sessionVars = []string{"PWD", "OLDPWD", "SHLVL", "_", "TERM", "MAIL", "STY", "DISPLAY"}
+
+// cleanEnv rend env sans les variables de session.
+func cleanEnv(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(v string) bool {
+		name, _, _ := strings.Cut(v, "=")
+		return strings.HasPrefix(name, "SSH_") || strings.HasPrefix(name, "TMUX") || slices.Contains(sessionVars, name)
+	})
+}
+
 // remember keeps the command line and the environment of the running hlcamd
 // (some cameras start it with their own options, or a preloaded library), so
 // that it comes back exactly as it was. Never one in another codec than the
@@ -410,7 +477,7 @@ func (k *HlcamdKeeper) remember(pid int) {
 	if err != nil {
 		return
 	}
-	env := nulList(e)
+	env := cleanEnv(nulList(e))
 	changed := !slices.Equal(argv, k.argv) || !slices.Equal(env, k.env)
 	if changed && k.tooYoung(pid) {
 		if k.young != pid { // une fois par hlcamd
@@ -546,6 +613,23 @@ func readTrim(path string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// noteStart écrit la relance dans le journal de hlcamd, comme le fait
+// camera_boot.sh (E1-14) : sans l'EUPID ni l'adresse MAC. Un échec ne gêne rien.
+func (k *HlcamdKeeper) noteStart(argv []string) {
+	f, err := os.OpenFile(k.LogFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	opts := slices.Clone(argv[1:])
+	for _, secret := range []string{"--eupid", "--mac"} {
+		if i := slices.Index(opts, secret); i >= 0 {
+			opts = slices.Delete(opts, i, min(i+2, len(opts)))
+		}
+	}
+	fmt.Fprintf(f, "[openqiarad] hlcamd: %s\n", strings.Join(opts, " "))
 }
 
 // launch starts hlcamd in its own session, so that it outlives this daemon

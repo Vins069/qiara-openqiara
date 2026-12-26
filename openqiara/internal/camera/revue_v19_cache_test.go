@@ -1,18 +1,7 @@
 package camera
 
-// Revue V19 (lot A), constat E1-09, antérieur à la V19 et REPORTÉ en V20 : le
-// cache de l'objectif déplacé pendant que hlcamd ne répond pas (absent, en
-// cours de relance) a bougé, mais ni la configuration ni Home Assistant ne
-// l'apprennent, parce que SetShutter rend l'erreur du mode nuit avant
-// d'appeler OnShutter.
-//
-// Pourquoi pas dans la V19 : appeler OnShutter malgré l'erreur ferait attendre
-// hlcamd (jusqu'à 25 s et plus, HlcamdResumer.Shutter) dans le fil qui reçoit
-// les messages MQTT, où passent aussi les ordres de l'alarme ; le faire en
-// arrière-plan demande de garder l'ordre de deux mouvements rapprochés. Cela
-// touche la passerelle radio et le cache : à faire avec une relecture dédiée.
-// Pas d'image volée d'ici là : cache fermé, l'image est noire ; cache ouvert,
-// les flux restent en pause. Le test est gardé, sauté, pour la V20.
+// Constat E1-09 de la V19, corrigé en V20 (lot 3, G-05) : le cache déplacé pendant que hlcamd ne répond pas a bougé ; la
+// configuration et Home Assistant doivent l'apprendre tout de suite, sans attendre hlcamd.
 
 import (
 	"context"
@@ -23,7 +12,6 @@ import (
 )
 
 func TestCacheFermePendantQueHlcamdManque(t *testing.T) {
-	t.Skip("constat E1-09 reporté en V20 : voir le commentaire en tête de fichier")
 	c, _, store := newRadio(t)
 	old := nightModeExec
 	nightModeExec = func(context.Context, string) ([]byte, error) {
@@ -35,9 +23,10 @@ func TestCacheFermePendantQueHlcamdManque(t *testing.T) {
 		appele = true
 		_ = store.Update(func(cfg *config.Config) { cfg.ShutterClosed = !open })
 	}
+	defer c.waitShutter()
 	err := c.SetShutter(context.Background(), false) // le microcontrôleur ferme le cache
-	if err == nil {
-		t.Fatal("erreur attendue")
+	if err != nil {
+		t.Fatalf("le cache a bougé : pas d'erreur à rendre, et pourtant %v", err)
 	}
 	if !appele || !store.Get().ShutterClosed {
 		t.Fatalf("cache fermé par le microcontrôleur, mais OnShutter appelé=%v et ShutterClosed=%v", appele, store.Get().ShutterClosed)

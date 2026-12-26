@@ -39,6 +39,10 @@ type keeperState struct {
 	Argv   []string  `json:"argv,omitempty"`
 	Env    []string  `json:"env,omitempty"`
 	Starts []float64 `json:"starts,omitempty"` // relances comptées dans la fenêtre
+	// Ajouts de la V20 (Report) : absents d'un fichier de la V19, ignorés par elle.
+	Restarts  int    `json:"restarts,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	NoPicture bool   `json:"no_picture,omitempty"`
 }
 
 const maxKeeperState = 64 << 10 // octets : une ligne de commande et un environnement tiennent en quelques centaines
@@ -55,7 +59,9 @@ func (k *HlcamdKeeper) save() {
 		return
 	}
 	now := k.now()
-	st := keeperState{Boot: k.bootID(), Up: up.Seconds(), Codec: k.Codec, Argv: k.argv, Env: k.env}
+	rep := k.Report()
+	st := keeperState{Boot: k.bootID(), Up: up.Seconds(), Codec: k.Codec, Argv: k.argv, Env: k.env,
+		Restarts: rep.Restarts, Reason: rep.Reason, NoPicture: rep.NoPicture}
 	for _, t := range k.starts {
 		st.Starts = append(st.Starts, (up - now.Sub(t)).Seconds())
 	}
@@ -111,8 +117,11 @@ func (k *HlcamdKeeper) load() {
 	}
 	// La ligne de commande : même règle que pour un hlcamd vu en marche.
 	if len(st.Argv) >= 2 && filepath.Base(st.Argv[0]) == "hlcamd" && lastCodec(st.Argv) == k.Codec {
-		k.argv, k.env = st.Argv, st.Env
+		k.argv, k.env = st.Argv, cleanEnv(st.Env) // la V19 gardait tout
 	}
+	k.report(func(r *KeeperReport) {
+		*r = KeeperReport{Restarts: max(0, st.Restarts), Reason: st.Reason, NoPicture: st.NoPicture}
+	})
 	now := k.now()
 	for _, s := range st.Starts {
 		ago := up - time.Duration(s*float64(time.Second))

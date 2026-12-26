@@ -23,7 +23,7 @@ func TestRepublishSensorStatesKeepsUnreportedState(t *testing.T) {
 		{ID: 31, Type: "KPD"},
 	}
 	var published []int
-	republishSensorStates(context.Background(), sensors, func(_ context.Context, s camera.Sensor) error {
+	republishSensorStates(context.Background(), sensors, camera.Sensor.StateKnown, func(_ context.Context, s camera.Sensor) error {
 		published = append(published, s.ID)
 		return nil
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))

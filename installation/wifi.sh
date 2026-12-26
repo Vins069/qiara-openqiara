@@ -173,6 +173,7 @@ carte_wifi_seul() {
   [ -n "${SUDO_UID:-}" ] && [ "$SUDO_UID" != 0 ] && chown -R "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$sauv" 2>/dev/null || true
   ok "sauvegarde : $sauv"
   printf '%s' "$WIFI_SSID" > "$TMP/wifi_ssid"; ( umask 077; printf '%s' "$WIFI_PASS" > "$TMP/wifi_pass" )
+  signaux_ignorer   # deux petits fichiers, quelques secondes : l'ecriture ne s'arrete pas entre les deux
   rc=0; "$E2FSCK" -fy "$P2" >/dev/null 2>&1 || rc=$?     # rejoue le journal d'une camera debranchee sans arret
   if [ "$rc" -le 2 ]; then
     rc=0
@@ -184,8 +185,7 @@ carte_wifi_seul() {
     "$E2FSCK" -fn "$P2" >/dev/null 2>&1 || rc=9
   fi
   if [ "$rc" != 0 ]; then
-    dd if="$sauv/data-p2.img" of="$P2" bs=1048576 conv=notrunc 2>/dev/null; sync
-    cmp -s "$P2" "$sauv/data-p2.img" && err "ecriture impossible ; la carte a ete remise dans son etat de depart"
+    if image_vers_p2 "$sauv/data-p2.img"; then err "ecriture impossible ; la carte a ete remise dans son etat de depart"; fi
     err "ecriture impossible, et la carte n'a pas pu etre remise en etat : sauvegarde dans $sauv"
   fi
   sync

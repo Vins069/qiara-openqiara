@@ -4,6 +4,9 @@
 # Usage:
 #   CAM_HOST=192.168.1.50 ./scripts/deploy.sh
 #   CAM_HOST=192.168.1.50 SSH_KEY=~/.ssh/id_ed25519 ARGS='-web :80' ./scripts/deploy.sh
+#
+# ATTENTION : script du projet OpenQiara d'origine. Sur une camera installee par OpenQIARA Claude, il ecraserait le lanceur de QIARA Plus :
+# il refuse alors de continuer. Outil a utiliser : installation/mettre-a-niveau.sh.
 
 set -euo pipefail
 
@@ -16,6 +19,14 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 
 SSH_CMD="ssh -i $SSH_KEY root@$CAM_HOST"
+
+# Camera installee par OpenQIARA Claude : refus (S-17).
+if ! dist=$($SSH_CMD 'if [ -e /data/qp/qp-guard ] || [ -e /media/oqc/installer.sh ]; then echo oui; else echo non; fi'); then
+	echo "ERREUR : camera $CAM_HOST injoignable par SSH : rien n'a ete change." >&2; exit 1
+fi
+if [ "$dist" != non ]; then
+	echo "ERREUR : cette camera a ete installee par OpenQIARA Claude. Ce script du projet d'origine ecraserait le lanceur de QIARA Plus. Rien n'a ete change. Pour la mettre a jour : installation/mettre-a-niveau.sh." >&2; exit 1
+fi
 
 echo "==> Cross-compiling for ARM..."
 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags="-s -w" -o bin/openqiarad ./cmd/openqiarad

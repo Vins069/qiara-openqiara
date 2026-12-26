@@ -9,23 +9,33 @@
 # The version string is v0.1.0-rc.23-claude-<version>: OpenQIARA Claude V16 is built on the
 # OpenQiara v0.1.0-rc.23 release; the « -claude » suffix blocks web UI and automatic updates
 # (handlers_update.go, main.go), which would replace the distribution by a published release.
-# Requires Go 1.26.12 (the go.mod toolchain line: GOTOOLCHAIN=auto downloads it; 1.26.1 has known flaws in
-# crypto/x509, crypto/tls and net/http reachable by the signed update's HTTPS client) and zig 0.17.0
-# (pip install ziglang==0.17.0). Both are checked: another version gives another checksum. OQ_TOOLCHAIN_LIBRE=1
-# skips the check (development builds only, never a delivery).
+# Requires the Go of the go.mod toolchain line (downloaded if absent) and zig 0.17.0 (pip install ziglang==0.17.0).
+# Both are checked: another version gives another checksum. OQ_TOOLCHAIN_LIBRE=1 skips the check (development builds
+# only, never a delivery).
+# Same checksum on any machine, wherever the sources and zig are installed (essais/construction/matrice.sh proves it):
+#   - no build ID (-buildid=, --build-id=none), no symbol nor debug section from the C objects (--strip-all): they
+#     carry the paths of the sources and of zig;
+#   - empty Go and zig caches at each build: a cached object may come from another directory or another recipe;
+#   - the caller's Go and C settings (go env -w, a go.work in a parent directory, GOFLAGS, CGO_CFLAGS...) are
+#     ignored, they would change the binary.
 set -e
 TAG=${1:?version (e.g. v16)}; DATE=${2:?date (YYYY-MM-DD)}; OUT=${3:-openqiarad-claude-$TAG}; SEQ=${4:-0}
 case "$SEQ" in ''|*[!0-9]*) echo "seq : entier positif attendu" >&2; exit 1;; esac
 case "$OUT" in /*) ;; *) OUT=$(pwd)/$OUT;; esac
 cd "$(dirname "$0")/.."
+GOVOULU=$(awk '$1 == "toolchain" {print $2}' go.mod)
+[ -n "$GOVOULU" ] || { echo "ligne toolchain absente de go.mod" >&2; exit 1; }
+export GOTOOLCHAIN="${GOTOOLCHAIN:-$GOVOULU}" GOENV=off GOWORK=off
+unset GO_EXTLINK_ENABLED GOFLAGS GOEXPERIMENT GODEBUG GOFIPS140 CGO_CFLAGS CGO_CPPFLAGS CGO_CXXFLAGS CGO_LDFLAGS
 if [ "${OQ_TOOLCHAIN_LIBRE:-0}" != 1 ]; then
-  GOV=$(GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go env GOVERSION)
-  [ "$GOV" = go1.26.12 ] || { echo "Go 1.26.12 attendu, trouvé : $GOV (GOTOOLCHAIN=auto le télécharge)" >&2; exit 1; }
+  GOV=$(go env GOVERSION)
+  [ "$GOV" = "$GOVOULU" ] || { echo "$GOVOULU attendu (go.mod), trouvé : $GOV (sans GOTOOLCHAIN, il est téléchargé)" >&2; exit 1; }
   ZV=$(python3 -m ziglang version 2>/dev/null || true)
   [ "$ZV" = 0.17.0 ] || { echo "zig 0.17.0 attendu, trouvé : ${ZV:-absent} (pip install ziglang==0.17.0)" >&2; exit 1; }
 fi
-ZIGDIR=$(mktemp -d "${TMPDIR:-/tmp}/zigcc.XXXXXX"); trap 'rm -rf "$ZIGDIR"' EXIT INT TERM
-printf '#!/bin/sh\nexec python3 -m ziglang cc -target arm-linux-gnueabihf.2.30 "$@"\n' > "$ZIGDIR/zigcc"; chmod +x "$ZIGDIR/zigcc"
-GOTOOLCHAIN=${GOTOOLCHAIN:-auto} CGO_ENABLED=1 CC="$ZIGDIR/zigcc" GOOS=linux GOARCH=arm GOARM=7 \
-  go build -buildvcs=false -trimpath -ldflags "-s -w -X main.version=v0.1.0-rc.23-claude-$TAG -X main.commit=claude-$TAG -X main.date=$DATE -X 'main.signedSeq=OQSEQ=$SEQ;'" -o "$OUT" ./cmd/openqiarad
+W=$(mktemp -d "${TMPDIR:-/tmp}/build-arm.XXXXXX"); trap 'rm -rf "${W:?}"' EXIT; trap 'exit 1' HUP INT TERM
+export GOTMPDIR="$W" GOCACHE="$W/go" ZIG_GLOBAL_CACHE_DIR="$W/zig-global" ZIG_LOCAL_CACHE_DIR="$W/zig-local"
+printf '#!/bin/sh\nexec python3 -m ziglang cc -target arm-linux-gnueabihf.2.30 "$@"\n' > "$W/zigcc"; chmod +x "$W/zigcc"
+CGO_ENABLED=1 CC="$W/zigcc" GOOS=linux GOARCH=arm GOARM=7 \
+  go build -buildvcs=false -trimpath -ldflags "-s -w -buildid= '-extldflags=-Wl,--strip-all -Wl,--build-id=none' -X main.version=v0.1.0-rc.23-claude-$TAG -X main.commit=claude-$TAG -X main.date=$DATE -X 'main.signedSeq=OQSEQ=$SEQ;'" -o "$OUT" ./cmd/openqiarad
 echo "$(sha256sum "$OUT")  ($(stat -c %s "$OUT") bytes, Go $(go version | cut -d' ' -f3), zig $(python3 -m ziglang version))"

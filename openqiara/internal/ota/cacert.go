@@ -14,7 +14,8 @@ import (
 // certificate signed by unknown authority".
 //
 // Source : https://curl.se/ca/cacert.pem (Mozilla CA bundle, mis à jour
-// régulièrement). À rafraîchir 1× par an environ.
+// régulièrement), fichier du 03/12/2026. À rafraîchir à chaque version :
+// cacert_test.go échoue au bout de 9 mois.
 //
 //go:embed cacert.pem
 var caBundle []byte

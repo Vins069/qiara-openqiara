@@ -27,7 +27,7 @@ const diagPeriod = time.Minute
 // (the one served), and whether the two differ; kick asks for a reading
 // now (the stream's codec just changed).
 func serveDiagnostics(ctx context.Context, pub *publisher.MQTTPublisher, cam camera.Client, version string,
-	codec *nal.State, hub *mediahub.Hub, signed *atomic.Pointer[sigupdate.Updater], passwordSet func() bool, bootScript func() string, kick <-chan struct{}, logger *slog.Logger) {
+	codec *nal.State, hub *mediahub.Hub, signed *atomic.Pointer[sigupdate.Updater], passwordSet func() bool, bootScript func() string, picture func() map[string]any, kick <-chan struct{}, logger *slog.Logger) {
 	probe := sonde.New()
 	ha := pub.HAPublisher()
 	tick := time.NewTicker(diagPeriod)
@@ -46,6 +46,9 @@ func serveDiagnostics(ctx context.Context, pub *publisher.MQTTPublisher, cam cam
 		}
 		reading := map[string]any(probe.System())
 		for k, v := range codecDiag(codec, hub) {
+			reading[k] = v
+		}
+		for k, v := range picture() {
 			reading[k] = v
 		}
 		for k, v := range probe.Vendor(ctx) {
@@ -166,6 +169,15 @@ func signedDiag(st sigupdate.Status) map[string]any {
 		out["su_result"] = l
 	default:
 		out["su_result"] = st.Result
+	}
+	// Pourquoi elle attend ou échoue (alarme armée, place insuffisante, vidéo absente…) : l'attribut « raison ».
+	out["su_reason"] = ""
+	switch st.Result {
+	case "", sigupdate.ResDisabled, sigupdate.ResNoKey, sigupdate.ResUpToDate, sigupdate.ResInstalled:
+	default:
+		if why := []rune(st.Message); st.Active {
+			out["su_reason"] = string(why[:min(len(why), 300)])
+		}
 	}
 	if st.SeenVersion != "" {
 		out["su_seen_version"] = st.SeenVersion

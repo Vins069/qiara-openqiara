@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/caligone/openqiara/internal/camera"
 )
@@ -72,14 +73,33 @@ func (p *HAPublisher) PublishNoticeDiscovery(ctx context.Context) {
 	}
 }
 
+// noticeChanges names a notice in the dated report (missed.go).
+var noticeChanges = map[string]string{
+	camera.NoticeTamper: "sabotage", camera.NoticeEmergency: "urgence", camera.NoticeRebooted: "redémarrage",
+}
+
 // PublishNotice sends one event ("tamper", "emergency", "rebooted") of a
-// sensor. Never retained: a retained event would replay at each restart.
-func (p *HAPublisher) PublishNotice(ctx context.Context, sensor camera.Sensor, notice string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+// sensor, raised at at. Never retained: a retained event would replay at each
+// restart. Now or never, as the state of a sensor: what could not be told in
+// time is in the dated report (D-028), an automation that sounds the siren on
+// an emergency must not do it hours later.
+func (p *HAPublisher) PublishNotice(_ context.Context, sensor camera.Sensor, notice string, at time.Time) error {
 	payload, err := json.Marshal(map[string]string{"event_type": notice})
 	if err != nil {
 		return err
 	}
-	return p.publish(ctx, noticeTopic(p.prefix, sensor.ID), payload, notRetained)
+	if late := time.Since(at); late > publishTimeout {
+		err = fmt.Errorf("notice %s is %s old", notice, late.Round(time.Second))
+	} else {
+		err = p.publishNow(noticeTopic(p.prefix, sensor.ID), payload, notRetained)
+	}
+	if err != nil || p.HAStopped() {
+		change, known := noticeChanges[notice]
+		if !known {
+			change = notice
+		}
+		p.addMissed(missedChange{sensor.ID, sensorDisplayName(sensor), change, at})
+	}
+	p.reportMissed()
+	return err
 }

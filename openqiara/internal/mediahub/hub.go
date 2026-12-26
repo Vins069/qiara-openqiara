@@ -92,7 +92,8 @@ type Hub struct {
 	log        *slog.Logger
 	resumer    Resumer
 
-	last atomic.Int64 // unix nanos of the last sample
+	last     atomic.Int64  // unix nanos of the last sample
+	pictures atomic.Uint64 // picture units sent out since the start (Watch)
 
 	// codec is the stream's codec as configured and as seen:
 	// every video sample goes through it (Admit) before the subscribers
@@ -109,6 +110,7 @@ type Hub struct {
 	mu     sync.Mutex
 	subs   map[*subscription]struct{}
 	cancel context.CancelFunc // stops the running pipeline; nil when idle
+	since  time.Time          // when the running pipeline started
 }
 
 type subscription struct {
@@ -172,7 +174,7 @@ func (h *Hub) Subscribe() Subscription {
 	first := len(h.subs) == 1
 	if first {
 		ctx, cancel := context.WithCancel(context.Background())
-		h.cancel = cancel
+		h.cancel, h.since = cancel, time.Now()
 		go h.runPipeline(ctx)
 	}
 	h.mu.Unlock()
@@ -212,6 +214,18 @@ func (h *Hub) LastSample() time.Time {
 	return time.Time{}
 }
 
+// Watch tells since when someone has been reading the stream without a break
+// (zero: nobody is), and how many picture units went out since the start:
+// parameters, sound and another codec's units are not pictures.
+func (h *Hub) Watch() (since time.Time, pictures uint64) {
+	h.mu.Lock()
+	if h.cancel != nil {
+		since = h.since
+	}
+	h.mu.Unlock()
+	return since, h.pictures.Load()
+}
+
 // broadcast delivers a sample to every subscriber, dropping it for any
 // subscriber whose buffer is full rather than blocking the parser.
 func (h *Hub) broadcast(sample camera.Sample) {
@@ -222,6 +236,9 @@ func (h *Hub) broadcast(sample camera.Sample) {
 			return
 		}
 		h.counts.Add(h.codec.Configured(), sample.Data)
+	}
+	if sample.IsVideo && (h.codec == nil || nal.IsVCL(h.codec.Configured(), sample.Data)) {
+		h.pictures.Add(1)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -282,6 +299,9 @@ func (h *Hub) runPipeline(ctx context.Context) {
 func (h *Hub) runSource(ctx context.Context) {
 	if h.resumer != nil {
 		h.resumer.ResumeIfStale(ctx)
+		if ctx.Err() != nil {
+			return // the last subscriber left meanwhile
+		}
 	}
 	samples, err := h.source(ctx)
 	if err != nil {

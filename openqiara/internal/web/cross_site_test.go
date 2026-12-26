@@ -23,6 +23,7 @@ func browse(t *testing.T, password, method, host, origin string) *httptest.Respo
 			t.Fatal(err)
 		}
 	}
+	s.SetAlarmProvider(&moteur{etat: "armed_away"}) // V20 : sans alarme lancée, un ordre est refusé (503)
 	path, body := "/api/v1/status", ""
 	if method == http.MethodPost {
 		path, body = "/api/v1/commands/alarm", `{"action":"disarm"}`

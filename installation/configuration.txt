@@ -1,4 +1,4 @@
-# Configuration de l'installation d'OpenQIARA Claude V19 et de QIARA Plus v10
+# Configuration de l'installation d'OpenQIARA Claude V20 et de QIARA Plus v10
 # Une ligne par reglage, sous la forme NOM=valeur, sans guillemets. Les lignes qui commencent par # sont ignorees.
 # Ce fichier contient votre mot de passe Wi-Fi et celui de MQTT : ne le partagez pas, effacez-le apres l'installation.
 
@@ -16,7 +16,8 @@ CLE_SSH_PUBLIQUE=~/.ssh/id_ed25519.pub
 # ---------------------------------------------------------------- MQTT (Home Assistant)
 # Adresse du courtier MQTT (par exemple le module Mosquitto de Home Assistant) et compte dedie a la camera.
 # MQTT_SERVEUR : l'adresse seule, sans « tcp:// » ni port (exemple : 192.168.1.10 ou homeassistant.local).
-# Liaison chiffree (TLS) : a regler ensuite dans l'interface web de la camera (certificats), voir openqiara/docs/mqtt.md.
+# Liaison chiffree (TLS) : elle se regle par fichier sur la camera (/data/openqiara.json et certificats), pas dans sa page web.
+# Mode d'emploi : https://github.com/Vins069/qiara-openqiara/blob/main/openqiara/docs/mqtt.md
 MQTT_SERVEUR=
 MQTT_PORT=1883
 MQTT_UTILISATEUR=

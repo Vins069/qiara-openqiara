@@ -140,9 +140,7 @@ func (u *Updater) videoConfirmed(seq int64) {
 		return
 	}
 	u.st.VideoSeq = 0
-	if err := saveState(u.StatePath, u.st); err != nil {
-		u.logger().Warn("mise à jour signée : état non enregistré", "error", err)
-	}
+	u.save()
 	u.publish()
 	u.logger().Info("mise à jour signée : flux vidéo constaté avec la nouvelle version", "seq", seq)
 }

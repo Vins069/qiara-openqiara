@@ -89,6 +89,14 @@ func newDecoder(t *testing.T, f format.Format) (decoder, nal.Codec) {
 // decoded. closed is whether the server ended the session.
 func (b *bench) play(t *testing.T, n int, wait time.Duration) (f format.Format, aus [][][]byte, closed bool) {
 	t.Helper()
+	got := 0
+	return b.playUntil(t, func([][]byte) bool { got++; return got == n }, wait)
+}
+
+// playUntil is play until enough says so, asked at each access unit
+// received (from one goroutine), or wait has passed.
+func (b *bench) playUntil(t *testing.T, enough func(au [][]byte) bool, wait time.Duration) (f format.Format, aus [][][]byte, closed bool) {
+	t.Helper()
 	c := gortsplib.Client{Scheme: "rtsp", Host: b.addr}
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
@@ -118,6 +126,7 @@ func (b *bench) play(t *testing.T, n int, wait time.Duration) (f format.Format, 
 	}
 	var mu sync.Mutex
 	done := make(chan struct{})
+	over := false
 	c.OnPacketRTP(medi, f, func(pkt *rtp.Packet) {
 		au, err := dec.Decode(pkt)
 		if errors.Is(err, rtph264.ErrMorePacketsNeeded) || errors.Is(err, rtph265.ErrMorePacketsNeeded) {
@@ -129,7 +138,8 @@ func (b *bench) play(t *testing.T, n int, wait time.Duration) (f format.Format, 
 		}
 		mu.Lock()
 		aus = append(aus, au)
-		if len(aus) == n {
+		if !over && enough(au) {
+			over = true
 			close(done)
 		}
 		mu.Unlock()
@@ -325,17 +335,40 @@ func TestRTSPPrependsParamsForLateReaders(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := &bench{addr: addr, state: state}
-		// The first reader stays for the whole test: the pipeline runs and
-		// has seen the parameter sets of the first access unit.
+		// The first reader stays until the late one is done: the pipeline
+		// runs, and has seen the parameter sets of the first access unit.
+		started, lateDone := make(chan struct{}), make(chan struct{})
 		first := make(chan struct{})
 		go func() {
 			defer close(first)
-			b.play(t, 400, 20*time.Second)
+			got := 0
+			b.playUntil(t, func([][]byte) bool {
+				if got++; got == 45 { // past the first access unit, and past a key picture
+					close(started)
+				}
+				select {
+				case <-lateDone:
+					return true
+				default:
+					return false
+				}
+			}, 60*time.Second)
 		}()
-		time.Sleep(1500 * time.Millisecond) // past the first access unit, and past a key picture
-		_, late, _ := b.play(t, 40, 10*time.Second)
-		cancel()
+		select {
+		case <-started:
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s: the first reader gets no stream", c)
+		}
+		// Read up to the first key picture, however many pictures come
+		// before it: the loop played has none for 59 pictures at its end,
+		// and where the late reader falls depends on the machine's load.
+		_, late, _ := b.playUntil(t, func(au [][]byte) bool {
+			_, _, _, key := kinds(c, au)
+			return key > 0
+		}, 30*time.Second)
+		close(lateDone)
 		<-first
+		cancel()
 		// The late reader gets the slices in flight (as earlier versions sent
 		// them), then its first key picture, which must carry the sets.
 		found := false

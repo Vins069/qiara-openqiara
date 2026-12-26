@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/caligone/openqiara/internal/camera"
 	"github.com/caligone/openqiara/internal/config"
@@ -41,13 +43,14 @@ type MQTTCallbacks struct {
 	// view of the world from scratch (HomeKit bridge) wire this. Called
 	// AFTER the per-sensor callbacks above so MQTT discovery is in sync first.
 	OnSensorsChanged func(ctx context.Context)
-	// OnAlarmStateChanged is called when the alarm state is changed from the web UI.
-	// state is one of: "disarmed", "armed_away", "armed_night".
-	OnAlarmStateChanged func(ctx context.Context, state string) error
 	// OnAlarmCommand dispatches a UI alarm command (arm_away, arm_night, disarm)
 	// to the same handler that processes MQTT/HomeKit commands. In alarmo mode
 	// this forwards to alarmo/command; in standalone it feeds the local engine.
 	OnAlarmCommand func(ctx context.Context, cmd string)
+	// OnAlarmOrder fait comme OnAlarmCommand et le remplace s'il est réglé
+	// (V20) : il rend une erreur, écrite pour l'utilisateur, quand l'ordre n'a
+	// pas été transmis. La page l'affiche et ne se dit pas « armée ».
+	OnAlarmOrder func(ctx context.Context, cmd string) error
 }
 
 // AlarmSnapshot represents the current alarm state for the API.
@@ -58,6 +61,8 @@ type AlarmSnapshot struct {
 	TriggeredBy    int    `json:"triggered_by,omitempty"`
 	PreviousState  string `json:"previous_state,omitempty"`
 	TimerRemaining int    `json:"timer_remaining,omitempty"`
+	// RestartRequired : le mode d'alarme réglé n'est pas encore en service.
+	RestartRequired bool `json:"restart_required,omitempty"`
 }
 
 // AlarmProvider is the interface the web server uses to query and command the alarm engine.
@@ -88,6 +93,11 @@ type Server struct {
 	alarmState string // fallback when no alarm provider is attached
 
 	alarmProvider AlarmProvider
+
+	// Ce qui tourne depuis le démarrage : le mode d'alarme et les réglages MQTT
+	// changés par la page n'entrent en service qu'au suivant.
+	alarmModeInService string // sous alarmMu
+	mqttInService      config.MQTTConfig
 
 	cachedSensorCount int
 
@@ -123,6 +133,8 @@ type Server struct {
 	// dernière ligne de journal, outsiderSaid date cette ligne (secondes).
 	outsiders    atomic.Int64
 	outsiderSaid atomic.Int64
+	// pass vérifie le mot de passe de la page (passgate.go).
+	pass *passGate
 }
 
 // listSensors returns the paired sensors with their live state.
@@ -143,7 +155,14 @@ func NewServer(cam camera.Client, store *config.Store, mqttOK func() bool, mqttC
 	if logger == nil {
 		logger = slog.Default()
 	}
+	var running config.Config
+	if store != nil {
+		running = store.Get()
+	}
 	return &Server{
+		alarmModeInService: running.AlarmMode(),
+		mqttInService:      running.MQTT,
+
 		cam:        cam,
 		store:      store,
 		mqttOK:     mqttOK,
@@ -154,6 +173,7 @@ func NewServer(cam camera.Client, store *config.Store, mqttOK func() bool, mqttC
 		alarmState: "disarmed",
 		hub:        newSSEHub(),
 		stopTick:   make(chan struct{}),
+		pass:       newPassGate(logger),
 	}
 }
 
@@ -203,6 +223,31 @@ func (s *Server) SetAlarmState(state string) {
 	s.alarmState = state
 }
 
+// SetAlarmModeInService dit le mode d'alarme réellement lancé, "standalone" ou
+// "alarmo". Sans cet appel, c'est celui de la configuration à la création du
+// serveur : juste, sauf s'il change pendant que la caméra démarre.
+func (s *Server) SetAlarmModeInService(mode string) {
+	s.alarmMu.Lock()
+	defer s.alarmMu.Unlock()
+	s.alarmModeInService = mode
+}
+
+// alarmRestartRequired dit si le mode d'alarme réglé attend un redémarrage : le
+// moteur d'alarme n'est créé qu'au démarrage, et rien n'arme avant (V20, G-03).
+func (s *Server) alarmRestartRequired() bool {
+	if s.store == nil {
+		return false
+	}
+	return s.store.Get().AlarmMode() != s.alarmInService()
+}
+
+// alarmInService rend le mode d'alarme en service, "standalone" ou "alarmo".
+func (s *Server) alarmInService() string {
+	s.alarmMu.RLock()
+	defer s.alarmMu.RUnlock()
+	return s.alarmModeInService
+}
+
 // Start begins serving on the given address (e.g. ":80") in a new goroutine.
 // Returns immediately. Call Shutdown to stop.
 func (s *Server) Start(addr string) error {
@@ -219,10 +264,11 @@ func (s *Server) Start(addr string) error {
 		if addr == "" {
 			addr = ":http"
 		}
-		ln, err := net.Listen("tcp", addr)
-		if err == nil {
-			err = s.srv.Serve(limitConns(ln, maxConns))
+		ln := s.openPort(addr)
+		if ln == nil {
+			return // arrêté entre-temps
 		}
+		err := s.srv.Serve(s.listen(ln, maxConns))
 		if err != nil && err != http.ErrServerClosed {
 			s.log.Error("web server error", "error", err)
 		}
@@ -232,6 +278,33 @@ func (s *Server) Start(addr string) error {
 	go s.tickLoop()
 
 	return nil
+}
+
+// portRetry : attente entre deux essais d'ouvrir le port de la page.
+const portRetry = 5 * time.Second
+
+// openPort ouvre le port de la page, et réessaie tant qu'il est pris : un ancien
+// processus qui tarde à s'arrêter privait la caméra de sa page jusqu'à la relance
+// suivante (V20, constat G-15). nil : le serveur a été arrêté. Au journal, le
+// premier échec, puis un par minute.
+func (s *Server) openPort(addr string) net.Listener {
+	for n := 0; ; n++ {
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			if n > 0 {
+				s.log.Info("web server: port open", "addr", addr, "tries", n+1)
+			}
+			return ln
+		}
+		if n%12 == 0 {
+			s.log.Error("web server: cannot open the port, trying again", "addr", addr, "every", portRetry, "error", err)
+		}
+		select {
+		case <-s.stopTick:
+			return nil
+		case <-time.After(portRetry):
+		}
+	}
 }
 
 // Plafonds du serveur de la page. La caméra a 128 Mo de mémoire, sans fichier
@@ -246,10 +319,12 @@ const (
 // httpServer rend le serveur HTTP de la page, avec ses délais et ses plafonds.
 func (s *Server) httpServer(addr string, h http.Handler) *http.Server {
 	return &http.Server{
-		Addr:           addr,
-		Handler:        h,
-		ReadTimeout:    10 * time.Second,
-		MaxHeaderBytes: maxHeaderBytes,
+		Addr:        addr,
+		Handler:     h,
+		ReadTimeout: 10 * time.Second,
+		// Une connexion muette rend sa place après 5 s.
+		ReadHeaderTimeout: 5 * time.Second,
+		MaxHeaderBytes:    maxHeaderBytes,
 		// No WriteTimeout: SSE connections stay open indefinitely.
 		// Regular handlers have their own deadlines via context if needed.
 	}
@@ -469,7 +544,7 @@ func (s *Server) limitBody(next http.HandlerFunc) http.HandlerFunc {
 
 // handler is the chain every request goes through before the routes.
 func (s *Server) handler(mux http.Handler) http.Handler {
-	return s.blockOtherSites(s.basicAuth(mux))
+	return s.protectHeaders(s.blockOtherSites(s.basicAuth(mux)))
 }
 
 // basicAuth is a middleware that requires HTTP Basic Auth when the admin
@@ -486,7 +561,8 @@ func (s *Server) basicAuth(next http.Handler) http.Handler {
 		}
 
 		user, pass, ok := r.BasicAuth()
-		if !ok || user != "admin" || !cfg.Admin.CheckPassword(pass) {
+		from, home := s.home.Remote(r.RemoteAddr)
+		if !ok || user != "admin" || !s.pass.check(r.Context(), cfg.Admin, from, home, pass) {
 			w.Header().Set("WWW-Authenticate", `Basic realm="OpenQiara"`)
 			http.Error(w, "Authentification requise", http.StatusUnauthorized)
 			return
@@ -679,6 +755,10 @@ func (s *Server) handleUpdateSensor(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Label != nil {
 		trimmed := strings.TrimSpace(*body.Label)
+		if !validLabel(trimmed) {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("nom de capteur invalide : %d caractères affichables au plus", maxLabelLen))
+			return
+		}
 		body.Label = &trimmed
 	}
 	if body.Label == nil && body.NightAllowed == nil && body.Instant == nil {
@@ -837,6 +917,7 @@ func (s *Server) alarmConfigPayload() map[string]any {
 		"arming_delay_seconds":  int(cfg.ArmingDelay().Seconds()),
 		"pending_delay_seconds": int(cfg.PendingDelay().Seconds()),
 		"wail_duration_seconds": int(cfg.WailDuration().Seconds()),
+		"restart_required":      s.alarmRestartRequired(),
 	}
 }
 
@@ -880,6 +961,7 @@ func (s *Server) handleUpdateAlarm(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "wail_duration_seconds doit être entre 1 et 510")
 		return
 	}
+	mode := s.store.Get().AlarmMode()
 	err := s.store.Update(func(cfg *config.Config) {
 		if body.Mode != nil {
 			cfg.Alarm.Mode = *body.Mode
@@ -907,6 +989,9 @@ func (s *Server) handleUpdateAlarm(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "échec sauvegarde: "+err.Error())
 		return
 	}
+	if body.Mode != nil && *body.Mode != mode {
+		s.log.Warn("alarm mode changed from the web page", "mode", *body.Mode, "was", mode, "depuis", r.RemoteAddr)
+	}
 	// Propage les nouveaux délais au moteur en cours d'exécution. Sans ça,
 	// l'engine garde les valeurs initiales chargées au boot et ignore les
 	// changements de config jusqu'au prochain restart.
@@ -926,7 +1011,7 @@ func (s *Server) handleUpdateAlarm(w http.ResponseWriter, r *http.Request) {
 				"pending", cfg.PendingDelay())
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restart_required": s.alarmRestartRequired()})
 }
 
 func (s *Server) handleUpdateWeb(w http.ResponseWriter, r *http.Request) {
@@ -975,15 +1060,15 @@ func (s *Server) handleUpdateAdmin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "échec hash: "+err.Error())
 		return
 	}
-	s.setAdminPasswordHash(w, hash)
+	s.setAdminPasswordHash(w, r, hash, body.Password)
 }
 
 // handleDeleteAdmin désactive l'authentification : l'API devient ouverte.
 func (s *Server) handleDeleteAdmin(w http.ResponseWriter, r *http.Request) {
-	s.setAdminPasswordHash(w, "")
+	s.setAdminPasswordHash(w, r, "", "")
 }
 
-func (s *Server) setAdminPasswordHash(w http.ResponseWriter, hash string) {
+func (s *Server) setAdminPasswordHash(w http.ResponseWriter, r *http.Request, hash, plain string) {
 	err := s.store.Update(func(cfg *config.Config) {
 		cfg.Admin.PasswordHash = hash
 		// Vide systématiquement le champ legacy : on ne veut surtout pas
@@ -995,8 +1080,13 @@ func (s *Server) setAdminPasswordHash(w http.ResponseWriter, hash string) {
 		return
 	}
 
+	// L'ancien mot de passe ne vaut déjà plus rien (passGate.print) ; le
+	// nouveau est reconnu tout de suite.
 	authEnabled := hash != ""
-	s.log.Info("admin password updated", "auth_enabled", authEnabled)
+	if s.pass.forget(); authEnabled {
+		s.pass.remember(config.AdminConfig{PasswordHash: hash}, plain)
+	}
+	s.log.Warn("admin password updated", "auth_enabled", authEnabled, "depuis", r.RemoteAddr)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "auth_enabled": authEnabled})
 }
 
@@ -1026,6 +1116,16 @@ func (s *Server) handleUpdateMQTT(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Le mot de passe enregistré n'est jamais présenté à un autre courtier : sans
+	// cela, un appareil de la maison le recevait en désignant le sien (X-03).
+	before := s.store.Get().MQTT
+	if body.Broker != "" && body.Broker != before.Broker && before.Password != "" &&
+		(body.Password == "" || body.Password == maskedSecret) {
+		s.log.Warn("mqtt broker change refused: the password was not typed again", "broker", brokerHost(body.Broker), "depuis", r.RemoteAddr)
+		writeErr(w, http.StatusBadRequest, "adresse du courtier MQTT changée : retapez aussi le mot de passe MQTT (celui qui est enregistré n'est jamais envoyé à une autre adresse)")
+		return
+	}
+
 	err := s.store.Update(func(cfg *config.Config) {
 		if body.Broker != "" {
 			cfg.MQTT.Broker = body.Broker
@@ -1045,8 +1145,12 @@ func (s *Server) handleUpdateMQTT(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Broker settings are only read at boot; a reboot is required to apply them.
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reboot_required": true})
+	if m := s.store.Get().MQTT; m != before {
+		s.log.Warn("mqtt settings changed from the web page", "broker", brokerHost(m.Broker), "depuis", r.RemoteAddr)
+	}
+	// Broker settings are only read at boot; a reboot is required to apply them,
+	// if they differ from the ones in service.
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reboot_required": s.store.Get().MQTT != s.mqttInService})
 }
 
 func (s *Server) handleUpdateHomeKit(w http.ResponseWriter, r *http.Request) {
@@ -1082,10 +1186,25 @@ func (s *Server) handleUpdateHomeKit(w http.ResponseWriter, r *http.Request) {
 
 // --- Validation helpers ---
 
+// maxLabelLen borne le nom d'un capteur, en caractères.
+const maxLabelLen = 64
+
+// validLabel dit si un nom de capteur est court et affichable : lettres,
+// signes, espaces et emojis, sans caractère de commande ni de mise en page
+// (saut de ligne, inversion du sens d'écriture). U+200D assemble les emojis.
+func validLabel(s string) bool {
+	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= maxLabelLen &&
+		!strings.ContainsFunc(s, func(r rune) bool { return r != '\u200d' && !unicode.IsGraphic(r) })
+}
+
 // minAdminPasswordLen est la longueur minimale du mot de passe admin quand
 // l'auth est activée. Volontairement bas : l'UI n'est pas exposée à
 // Internet, et un seuil trop haut pousserait à désactiver l'auth.
 const minAdminPasswordLen = 8
+
+// brokerHost rend l'adresse d'un courtier pour le journal, sans le compte
+// qu'elle peut porter (tcp://compte:mot-de-passe@hôte).
+func brokerHost(broker string) string { return broker[strings.LastIndex(broker, "@")+1:] }
 
 // validateBrokerURL vérifie qu'un broker MQTT est d'une forme exploitable.
 // Vide = champ non modifié (les handlers config ignorent les chaînes vides),
@@ -1158,30 +1277,20 @@ func validateHomeKitPin(pin string) error {
 // --- Alarm & KPD codes ---
 
 func (s *Server) handleGetAlarm(w http.ResponseWriter, r *http.Request) {
-	// In alarmo mode, the engine snapshot is stale (Alarmo is the source of
-	// truth). Use s.alarmState which is kept in sync by the alarmo/state
-	// subscription in main.go.
-	if s.store != nil && s.store.Get().AlarmMode() == "alarmo" {
-		s.alarmMu.RLock()
-		state := s.alarmState
-		s.alarmMu.RUnlock()
-		writeJSON(w, http.StatusOK, AlarmSnapshot{State: state})
-		return
-	}
-
 	s.alarmMu.RLock()
 	provider := s.alarmProvider
+	// In alarmo mode, or before the engine starts: s.alarmState is kept in
+	// sync by the alarmo/state subscription in main.go.
+	snap := AlarmSnapshot{State: s.alarmState}
 	s.alarmMu.RUnlock()
 
-	if provider != nil {
-		writeJSON(w, http.StatusOK, provider.Snapshot())
-		return
+	// Le mode en service, pas celui réglé : jusqu'au redémarrage, c'est lui
+	// qui commande la maison (Q-04, R3-02).
+	if provider != nil && s.alarmInService() != "alarmo" {
+		snap = provider.Snapshot()
 	}
-	// Fallback to the legacy string state.
-	s.alarmMu.RLock()
-	state := s.alarmState
-	s.alarmMu.RUnlock()
-	writeJSON(w, http.StatusOK, AlarmSnapshot{State: state})
+	snap.RestartRequired = s.alarmRestartRequired()
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (s *Server) handleSetAlarm(w http.ResponseWriter, r *http.Request) {
@@ -1202,11 +1311,46 @@ func (s *Server) handleSetAlarm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.alarmMu.RLock()
+	provider := s.alarmProvider
+	s.alarmMu.RUnlock()
+
+	// Mode d'alarme changé, pas encore en service : un armement n'armerait
+	// rien de durable. Un désarmement passe si l'alarme en service peut le
+	// recevoir : Alarmo, ou un moteur, qui sonne peut-être.
+	disarmed := false
+	if s.alarmRestartRequired() {
+		alarmo := s.alarmInService() == "alarmo"
+		if body.Action != "disarm" || provider == nil && !alarmo {
+			s.log.Warn("alarm order ignored: the alarm mode was changed, restart the camera to apply it", "cmd", body.Action, "depuis", r.RemoteAddr)
+			writeErr(w, http.StatusConflict, "ordre refusé : le mode d'alarme a été changé et n'est pas encore en service. Redémarrez la caméra (page Configuration, « Redémarrer la caméra »)")
+			return
+		}
+		if !alarmo {
+			provider.HandleCommand(body.Action)
+			disarmed = true
+		}
+	}
+
+	s.log.Info("alarm order from the web page", "cmd", body.Action, "depuis", r.RemoteAddr)
+
 	// Route via the unified command dispatcher (same path as MQTT/HomeKit).
 	// It knows whether to feed the local engine (standalone) or forward to
 	// alarmo/command (alarmo mode).
-	if s.mqttCB != nil && s.mqttCB.OnAlarmCommand != nil {
-		s.mqttCB.OnAlarmCommand(r.Context(), body.Action)
+	var order func(context.Context, string) error
+	if cb := s.mqttCB; cb != nil && cb.OnAlarmOrder != nil {
+		order = cb.OnAlarmOrder
+	} else if cb != nil && cb.OnAlarmCommand != nil {
+		order = func(ctx context.Context, cmd string) error { cb.OnAlarmCommand(ctx, cmd); return nil }
+	}
+	if order != nil {
+		if err := order(r.Context(), body.Action); err != nil {
+			s.log.Warn("alarm order not transmitted", "cmd", body.Action, "error", err)
+			if !disarmed {
+				writeErr(w, http.StatusServiceUnavailable, "ordre non transmis, l'alarme n'a pas changé : "+err.Error())
+				return
+			}
+		}
 		// Optimistic SSE push so the UI reflects the change immediately. In
 		// alarmo mode the real state comes back a few hundred ms later via
 		// the alarmo/state subscription, which will correct any mismatch.
@@ -1226,35 +1370,14 @@ func (s *Server) handleSetAlarm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.alarmMu.RLock()
-	provider := s.alarmProvider
-	s.alarmMu.RUnlock()
-
 	if provider != nil {
 		provider.HandleCommand(body.Action)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": provider.Snapshot().State})
 		return
 	}
 
-	// Legacy fallback: direct state mutation (no engine available).
-	var state string
-	switch body.Action {
-	case "arm_away":
-		state = "armed_away"
-	case "arm_night":
-		state = "armed_night"
-	case "disarm":
-		state = "disarmed"
-	}
-	s.alarmMu.Lock()
-	s.alarmState = state
-	s.alarmMu.Unlock()
-	if s.mqttCB != nil && s.mqttCB.OnAlarmStateChanged != nil {
-		if err := s.mqttCB.OnAlarmStateChanged(r.Context(), state); err != nil {
-			s.log.Warn("mqtt alarm state publish failed", "error", err)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": state})
+	// Rien n'est encore lancé pour recevoir l'ordre : ne pas se dire « armée ».
+	writeErr(w, http.StatusServiceUnavailable, "ordre non transmis : la caméra démarre, l'alarme n'est pas encore prête. Réessayez dans une minute")
 }
 
 // errNoKPD / errMultipleKPD qualifient les deux échecs de résolution du
@@ -1375,7 +1498,7 @@ func (s *Server) handlePutKPDCodes(w http.ResponseWriter, r *http.Request) {
 		rc.Reload()
 	}
 
-	s.log.Info("KPD codes updated", "count", len(codes))
+	s.log.Info("KPD codes updated", "count", len(codes), "depuis", r.RemoteAddr)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -1395,7 +1518,27 @@ func (s *Server) handleShutter(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "open": body.Open})
 }
 
+// videoRefused : hors de la maison, la vidéo ne se donne pas, même avec le bon
+// mot de passe (D-027) ; c'est la règle du flux RTSP, et le même réglage
+// (rtsp.allow_remote) les ouvre tous les deux. Le refus est écrit dans w.
+func (s *Server) videoRefused(w http.ResponseWriter, r *http.Request) bool {
+	if s.store.Get().RTSP.AllowRemote {
+		return false
+	}
+	from, home := s.home.Remote(r.RemoteAddr)
+	if home {
+		return false
+	}
+	s.log.Debug("video refused outside the home", "from", from)
+	writeErr(w, http.StatusForbidden, "la vidéo n'est donnée qu'à la maison, même avec le mot de passe : passez par un VPN (adresse vue : "+from.String()+")")
+	return true
+}
+
 func (s *Server) handleStartStream(w http.ResponseWriter, r *http.Request) {
+	// Avant tout : ne pas ouvrir le cache pour qui ne verra rien.
+	if s.videoRefused(w, r) {
+		return
+	}
 	// Open shutter first
 	if err := s.cam.SetShutter(r.Context(), true); err != nil {
 		s.log.Warn("shutter open failed (continuing)", "error", err)
@@ -1419,6 +1562,9 @@ func (s *Server) handleStartStream(w http.ResponseWriter, r *http.Request) {
 
 // handleHLSStream serves the camera as HLS (internal/hlsserver).
 func (s *Server) handleHLSStream(w http.ResponseWriter, r *http.Request) {
+	if s.videoRefused(w, r) {
+		return
+	}
 	if s.hls == nil {
 		writeErr(w, http.StatusNotFound, "flux vidéo non configuré")
 		return
@@ -1584,7 +1730,7 @@ func (s *Server) handleDebugSirenSeq(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReboot(w http.ResponseWriter, r *http.Request) {
-	s.log.Info("reboot requested via web UI")
+	s.log.Info("reboot requested via web UI", "depuis", r.RemoteAddr)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 
 	// Reboot after response is sent

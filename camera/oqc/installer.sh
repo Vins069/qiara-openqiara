@@ -1,17 +1,17 @@
 #!/bin/sh
-# installer.sh : termine sur la camera l'installation d'OpenQIARA Claude V19 et de QIARA Plus v10.
+# installer.sh : termine sur la camera l'installation d'OpenQIARA Claude V20 et de QIARA Plus v10.
 # Lance par le bloc « openqiara-claude » de /data/post_boot.sh, a la fin de chaque demarrage, tant que
 # /media/oqc/A-INSTALLER ou /media/oqc/A-VERIFIER existe. Le meme programme sert aux deux chemins :
-#   - carte SD preparee hors ligne (preparer-carte-sd.sh) : /data/openqiarad est deja OpenQIARA Claude V19 ;
+#   - carte SD preparee hors ligne (preparer-carte-sd.sh) : /data/openqiarad est deja OpenQIARA Claude V20 ;
 #   - mise a niveau par SSH d'une camera sous OpenQiara (mettre-a-niveau.sh) : le binaire en service est remplace.
 # Etapes (chacune journalisee dans /media/oqc/installation.log, l'avancement dans /media/oqc/etat) :
 #   1. attente d'un demarrage complet (OpenQiara en marche depuis au moins 60 s) ;
-#   2. OpenQIARA Claude V19 en service (empreinte verifiee), reglages par defaut fusionnes par OpenQiara au demarrage ;
+#   2. OpenQIARA Claude V20 en service (empreinte verifiee), reglages par defaut fusionnes par OpenQiara au demarrage ;
 #      /data ne fait que 20 Mio : la version compacte (UPX) y est posee, elle devient le secours « factory » ;
 #   3. QIARA Plus v10 (qp-setup.sh install --yes : controles, essai a blanc, retour arriere automatique si echec), puis
 #      la version complete mise en essai dans l'emplacement new (sur /media) et validee par le surveillant ;
 #   4. services du cloud Qiara neutralises a la source (si demande), copie de securite et retour possibles ;
-#   5. redemarrage (pour que boot.sh relance hlcamd avec le codec, le debit et l'image cle choisis) ;
+#   5. redemarrage, une fois l'alarme desarmee (pour que boot.sh relance hlcamd avec le codec, le debit et l'image cle choisis) ;
 #   6. apres ce redemarrage : verification et rapport (/media/oqc/rapport.txt).
 # Usage manuel : sh /media/oqc/installer.sh [etat|verifier]
 OQC=${OQC:-/media/oqc}
@@ -20,12 +20,14 @@ LOG=$OQC/installation.log
 ETAT=$OQC/etat
 CONF=$OQC/installation.conf
 APP=$DATA/openqiarad
-V19=$OQC/openqiarad-claude-v19            # binaire complet : celui qui tourne, depuis /media (emplacement good de QIARA Plus)
-V19C=$OQC/openqiarad-claude-v19-compact   # meme version compressee (UPX, 4 Mio) : celle de /data (emplacement factory, secours)
+V20=$OQC/openqiarad-claude-v20            # binaire complet : celui qui tourne, depuis /media (emplacement good de QIARA Plus)
+V20C=$OQC/openqiarad-claude-v20-compact   # meme version compressee (UPX, 4 Mio) : celle de /data (emplacement factory, secours)
 LOCK=/tmp/oqc-installer.lock
-# temoin pose quand l'installeur vient de remplacer le binaire d'une camera sans QIARA Plus, retire des que V19 tient en
+# temoin pose quand l'installeur vient de remplacer le binaire d'une camera sans QIARA Plus, retire des que V20 tient en
 # marche. Tant qu'il existe, un echec ou un redemarrage inattendu fait remettre le binaire d'origine (restore_binary).
 ESSAI_SWAP=$OQC/sauvegarde/remplacement-en-cours
+# nombre d'installations en echec depuis le dernier lancement par l'outil : au 3e, elle n'est plus rejouee au demarrage
+ESSAIS=$OQC/essais-installation
 REBOOT_CMD=${OQC_REBOOT:-reboot}
 WAIT_MAX=${OQC_WAIT_MAX:-900}
 
@@ -63,15 +65,15 @@ qp_a_jour() { # les outils QIARA Plus installes sont ceux de ce paquet (empreint
 
 # ---------------------------------------------------------------- reprise apres une coupure de courant
 # Si le courant a coupe pendant le remplacement du binaire (etape 2), /data/openqiarad peut manquer : la camera ne serait
-# plus une passerelle radio. Il est remis avant toute attente : V19 compacte (empreinte verifiee), sinon la copie de
+# plus une passerelle radio. Il est remis avant toute attente : V20 compacte (empreinte verifiee), sinon la copie de
 # securite du binaire d'origine.
 recover_app() {
   rm -f "$APP.oqc.tmp"
   [ -s "$APP" ] && return 0
-  if [ -s "$V19C" ] && [ -s "$V19C.sha256" ]; then
-    read -r w _x < "$V19C.sha256"
-    if [ "$(sha_of "$V19C")" = "$w" ] && cp "$V19C" "$APP.oqc.tmp" && chmod 755 "$APP.oqc.tmp" && [ "$(sha_of "$APP.oqc.tmp")" = "$w" ] && sync && mv -f "$APP.oqc.tmp" "$APP" && sync; then
-      log "REPRISE : $APP absent (coupure pendant le remplacement ?) : OpenQIARA Claude V19 compact remis"; return 0
+  if [ -s "$V20C" ] && [ -s "$V20C.sha256" ]; then
+    read -r w _x < "$V20C.sha256"
+    if [ "$(sha_of "$V20C")" = "$w" ] && cp "$V20C" "$APP.oqc.tmp" && chmod 755 "$APP.oqc.tmp" && [ "$(sha_of "$APP.oqc.tmp")" = "$w" ] && sync && mv -f "$APP.oqc.tmp" "$APP" && sync; then
+      log "REPRISE : $APP absent (coupure pendant le remplacement ?) : OpenQIARA Claude V20 compact remis"; return 0
     fi
   fi
   if [ -s "$OQC/sauvegarde/openqiarad-avant-v16" ] && cp -p "$OQC/sauvegarde/openqiarad-avant-v16" "$APP.oqc.tmp" && sync && mv -f "$APP.oqc.tmp" "$APP" && sync; then
@@ -81,7 +83,7 @@ recover_app() {
 }
 
 # ---------------------------------------------------------------- 2. binaire
-swap_binary() { # remplace le binaire en service (camera sans QIARA Plus) par V19, avec copie de securite sur /media
+swap_binary() { # remplace le binaire en service (camera sans QIARA Plus) par V20, avec copie de securite sur /media
   p=$(app_pid)
   cp -p "$APP" "$OQC/sauvegarde/openqiarad-avant-v16" 2>/dev/null && sync || { log "ECHEC : copie de securite du binaire en service impossible : rien change"; return 1; }
   log "copie de securite : $OQC/sauvegarde/openqiarad-avant-v16 ($(sha_of "$OQC/sauvegarde/openqiarad-avant-v16" | cut -c1-12))"
@@ -91,18 +93,18 @@ swap_binary() { # remplace le binaire en service (camera sans QIARA Plus) par V1
   i=0; while [ -n "$p" ] && [ -d "/proc/$p" ] && [ "$i" -lt 15 ]; do sleep 1; i=$((i + 1)); done
   [ -n "$p" ] && [ -d "/proc/$p" ] && kill -9 "$p" 2>/dev/null
   rm -f "$APP"; sync
-  if cp "$V19C" "$APP.oqc.tmp" && chmod 755 "$APP.oqc.tmp" && [ "$(sha_of "$APP.oqc.tmp")" = "$WANTC" ] && sync && mv -f "$APP.oqc.tmp" "$APP" && sync; then
+  if cp "$V20C" "$APP.oqc.tmp" && chmod 755 "$APP.oqc.tmp" && [ "$(sha_of "$APP.oqc.tmp")" = "$WANTC" ] && sync && mv -f "$APP.oqc.tmp" "$APP" && sync; then
     sha_of "$OQC/sauvegarde/openqiarad-avant-v16" > "$ESSAI_SWAP"; sync
-    log "OpenQIARA Claude V19 (version compacte) mis en place sous $APP ; boot.sh le relance"
+    log "OpenQIARA Claude V20 (version compacte) mis en place sous $APP ; boot.sh le relance"
     return 0
   fi
   rm -f "$APP.oqc.tmp"
-  log "ECHEC : copie de V19 impossible (place sur $DATA : $(free_kb "$DATA") Kio) : binaire d'origine remis"
+  log "ECHEC : copie de V20 impossible (place sur $DATA : $(free_kb "$DATA") Kio) : binaire d'origine remis"
   cp -p "$OQC/sauvegarde/openqiarad-avant-v16" "$APP" && sync
   return 1
 }
 
-# restore_binary : remet le binaire d'origine (copie de securite de swap_binary) a la place d'une V19 qui ne tient pas en
+# restore_binary : remet le binaire d'origine (copie de securite de swap_binary) a la place d'une V20 qui ne tient pas en
 # marche. Camera sans QIARA Plus : personne d'autre ne le ferait, et la passerelle radio de l'alarme resterait arretee.
 # Copie ecrite a cote, relue, puis renommee ; la boucle de boot.sh relance le binaire remis dans les 10 s.
 restore_binary() {
@@ -116,23 +118,23 @@ restore_binary() {
   fi
   rm -f "$APP.oqc.tmp"; log "ECHEC : binaire d'origine non remis (il le sera au prochain lancement de l'installeur)"; return 1
 }
-# echec_v19 message : V19 ne tient pas en marche. Si c'est l'installeur qui vient de la poser (temoin), le binaire
+# echec_v20 message : V20 ne tient pas en marche. Si c'est l'installeur qui vient de la poser (temoin), le binaire
 # d'origine est remis et l'installation est close (elle ne recommence pas a chaque demarrage).
-echec_v19() {
+echec_v20() {
   if [ -e "$ESSAI_SWAP" ] && ! is_launcher && restore_binary; then
     rm -f "$OQC/A-INSTALLER"; sync
     etat "echec : $1 ; le binaire d'origine a ete remis, la camera reste sur sa version d'origine"
   else etat "echec : $1"; fi
 }
-# recover_swap : le binaire a ete remplace par un passage precedent, interrompu avant de savoir si V19 tient (la camera
+# recover_swap : le binaire a ete remplace par un passage precedent, interrompu avant de savoir si V20 tient (la camera
 # a redemarre : chien de garde du microcontroleur apres 5 a 6 min sans OpenQiara, ou coupure de courant). On laisse a
-# V19 90 s pour tourner 30 s de suite ; sinon le binaire d'origine est remis tout de suite, sans attendre davantage.
+# V20 90 s pour tourner 30 s de suite ; sinon le binaire d'origine est remis tout de suite, sans attendre davantage.
 recover_swap() {
   [ -e "$ESSAI_SWAP" ] || return 0
   if is_launcher; then rm -f "$ESSAI_SWAP"; return 0; fi
-  if wait_app 30 90; then log "REPRISE : OpenQIARA Claude V19 tient en marche apres le redemarrage"; rm -f "$ESSAI_SWAP"; return 0; fi
-  log "REPRISE : OpenQIARA Claude V19, pose par l'installation, ne tient pas en marche apres un redemarrage"
-  echec_v19 "OpenQIARA Claude V19 ne reste pas en marche"
+  if wait_app 30 90; then log "REPRISE : OpenQIARA Claude V20 tient en marche apres le redemarrage"; rm -f "$ESSAI_SWAP"; return 0; fi
+  log "REPRISE : OpenQIARA Claude V20, pose par l'installation, ne tient pas en marche apres un redemarrage"
+  echec_v20 "OpenQIARA Claude V20 ne reste pas en marche"
   return 1
 }
 
@@ -157,18 +159,46 @@ menage_720p() {
   sed 's/^MENAGE_720P=.*/MENAGE_720P=non/' "$OQC/installation.conf" > "$OQC/installation.conf.tmp" && mv -f "$OQC/installation.conf.tmp" "$OQC/installation.conf"
 }
 
+# alarme_etat : « state » de l'alarme (disarmed, armed_away...), ou rien s'il est inconnu. Alarme integree : son fichier ;
+# un etat arme y est cru. Fichier vide ou « disarmed », ou alarme geree par Home Assistant (mode alarmo) : la page de la
+# camera est demandee aussi, et sa reponse l'emporte. Elle seule connait le mode en service : un mode change dans les
+# reglages n'agit qu'au redemarrage (PRE-01). Limite : une page protegee par mot de passe ne repond pas a ce script ; un
+# mode change et pas encore en service n'est alors pas vu.
+etat_lu() { tr -d '\n' | sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([a-z_]*\)".*/\1/p'; }
+alarme_etat() {
+  e=""
+  if ! tr -d '\n' < "$DATA/openqiara.json" 2>/dev/null | grep -oE '"alarm"[[:space:]]*:[[:space:]]*\{[^}]*\}' | grep -qE '"mode"[[:space:]]*:[[:space:]]*"alarmo"'; then
+    e=$(cat "$DATA/openqiara_alarm.json" 2>/dev/null | etat_lu)
+  fi
+  case "$e" in ''|disarmed) p=$(wget -q -T 5 -O - http://127.0.0.1/api/v1/alarm 2>/dev/null | etat_lu); e=${p:-$e};; esac
+  echo "$e"
+}
+# attendre_desarmement : pas de redemarrage alarme armee (S-16), 24 h au plus. Etat inconnu : pas d'attente, comme avant ;
+# mais une fois armee, seul un « disarmed » lu met fin a l'attente. --alarme-armee donne a l'outil : pas d'attente.
+attendre_desarmement() {
+  a=$(alarme_etat); case "$a" in ''|disarmed) return 0;; esac
+  if [ "$(conf ALARME_ARMEE non)" = oui ]; then log "alarme non desarmee ($a) : redemarrage quand meme, comme demande (--alarme-armee)"; return 0; fi
+  etat "attente-desarmement"; log "alarme non desarmee ($a) : la camera redemarrera des qu'elle sera desarmee, dans 24 h au plus"
+  i=0
+  while [ "$i" -lt "${OQC_ALARME_MAX:-86400}" ]; do
+    sleep 60; i=$((i + 60))
+    if [ "$(alarme_etat)" = disarmed ]; then log "alarme desarmee : redemarrage"; return 0; fi
+  done
+  log "alarme toujours armee apres $((i / 60)) min : redemarrage quand meme, pour finir l'installation"
+}
+
 do_install() {
   mkdir -p "$OQC/sauvegarde"
-  log "== installation d'OpenQIARA Claude V19 et de QIARA Plus v10 : debut (uptime $(uptime_s) s)"
+  log "== installation d'OpenQIARA Claude V20 et de QIARA Plus v10 : debut (uptime $(uptime_s) s)"
   etat "attente-demarrage"
   wait_app 60 "$WAIT_MAX" || { etat "echec : OpenQiara ne tourne pas depuis 60 s apres $WAIT_MAX s d'attente"; return 1; }
-  for b in "$V19" "$V19C"; do
+  for b in "$V20" "$V20C"; do
     [ -s "$b" ] && [ -s "$b.sha256" ] || { etat "echec : $b ou son empreinte absent"; return 1; }
     read -r w _x < "$b.sha256"; [ "$(sha_of "$b")" = "$w" ] || { etat "echec : empreinte de $b non conforme (copie abimee ?)"; return 1; }
   done
-  read -r WANT _x < "$V19.sha256"; read -r WANTC _x < "$V19C.sha256"
+  read -r WANT _x < "$V20.sha256"; read -r WANTC _x < "$V20C.sha256"
 
-  # 2. OpenQIARA Claude V19 en service
+  # 2. OpenQIARA Claude V20 en service
   etat "binaire"
   if [ -s "$OQC/openqiara-defauts.json" ] && [ ! -e "$DATA/openqiara-defauts.json.applique" ]; then
     cp "$OQC/openqiara-defauts.json" "$DATA/openqiara-defauts.json" && log "reglages par defaut deposes (fusionnes par OpenQiara a son demarrage, sans ecraser un reglage existant)"
@@ -178,13 +208,13 @@ do_install() {
   else
     cur=$(sha_of "$APP")
     if [ "$cur" = "$WANTC" ] || [ "$cur" = "$WANT" ]; then
-      log "V19 deja en service ($APP)"
+      log "V20 deja en service ($APP)"
       if [ -e "$DATA/openqiara-defauts.json" ]; then
         # deposes apres son demarrage : relance pour qu'il les fusionne
         p=$(app_pid); [ -n "$p" ] && kill "$p" 2>/dev/null && log "OpenQiara relance pour fusionner les reglages par defaut"
       fi
     else
-      log "binaire en service : $(echo "$cur" | cut -c1-12) ($(wc -c < "$APP") octets) ; V19 compact : $(echo "$WANTC" | cut -c1-12)"
+      log "binaire en service : $(echo "$cur" | cut -c1-12) ($(wc -c < "$APP") octets) ; V20 compact : $(echo "$WANTC" | cut -c1-12)"
       swap_binary || { etat "echec : binaire non remplace (la camera reste sur sa version d'origine)"; return 1; }
     fi
   fi
@@ -192,7 +222,7 @@ do_install() {
   # binaire remplace a l'instant (camera sans QIARA Plus) : 3 min au lieu de 5, pour que le binaire d'origine soit remis
   # et relance avant que le chien de garde du microcontroleur ne redemarre la camera (5 a 6 min sans OpenQiara)
   att=300; [ -e "$ESSAI_SWAP" ] && att=180
-  wait_app 30 "$att" || { echec_v19 "OpenQIARA Claude V19 ne reste pas en marche"; return 1; }
+  wait_app 30 "$att" || { echec_v20 "OpenQIARA Claude V20 ne reste pas en marche"; return 1; }
   rm -f "$ESSAI_SWAP"
   v="(lanceur QIARA Plus)"; is_launcher || v=$("$APP" -version 2>/dev/null | head -n 1)
   log "OpenQiara en marche (pid $(app_pid)) ; version : ${v:-?}"
@@ -209,7 +239,7 @@ do_install() {
     is_launcher && [ -f "$DATA/qp/qp-guard" ] && log "QIARA Plus d'une version plus ancienne : outils mis a jour (emplacements et reglages conserves)"
     log "installation de QIARA Plus v10 (qp-setup.sh install --yes, jusqu'a 4 min)"
     if sh "$OQC/qp-setup.sh" install --yes >> "$LOG" 2>&1; then log "QIARA Plus v10 installe"
-    else etat "echec : QIARA Plus non installe (retour arriere automatique fait par qp-setup ; OpenQIARA Claude V19 reste en service)"; return 1; fi
+    else etat "echec : QIARA Plus non installe (retour arriere automatique fait par qp-setup ; OpenQIARA Claude V20 reste en service)"; return 1; fi
   fi
   # 3b. version complete dans l'emplacement new (sur /media), validee par le surveillant apres 3 min de bonne sante et de liaison MQTT
   if is_launcher && [ -f "$DATA/qp/qp-update" ]; then
@@ -218,7 +248,7 @@ do_install() {
     case "$rs" in factory) rb=$DATA/qp/slots/factory/openqiarad;; good|prev|new) rb=/media/qp/slots/$rs/openqiarad;; *) rb=;; esac
     if [ -n "$rb" ] && [ "$(sha_of "$rb")" = "$WANT" ]; then log "version complete deja en service (emplacement $rs)"
     else
-      mkdir -p /media/qp && cp "$V19" /media/qp/incoming.oqc && sh "$DATA/qp/qp-update" stage /media/qp/incoming.oqc "$WANT" >> "$LOG" 2>&1 \
+      mkdir -p /media/qp && cp "$V20" /media/qp/incoming.oqc && sh "$DATA/qp/qp-update" stage /media/qp/incoming.oqc "$WANT" >> "$LOG" 2>&1 \
         || { rm -f /media/qp/incoming.oqc; etat "echec : mise en essai de la version complete impossible (la version compacte reste en service)"; return 1; }
       rm -f /media/qp/incoming.oqc
       : > "$DATA/qp/state/expected_stop"; p=$(app_pid); [ -n "$p" ] && kill "$p" 2>/dev/null
@@ -239,15 +269,40 @@ do_install() {
   # 4b. anciens enregistrements de l'application Qiara, seulement si l'utilisateur l'a demande
   [ "$(conf MENAGE_720P non)" = oui ] && menage_720p
 
-  # 4c. binaires deposes par les installations precedentes : 19 Mio par version, deja copies dans les emplacements de QIARA Plus
-  for f in "$OQC"/openqiarad-claude-v1[5-8] "$OQC"/openqiarad-claude-v1[5-8]-compact "$OQC"/openqiarad-claude-v1[5-8]*.sha256; do [ -f "$f" ] && rm -f "$f"; done
+  # 4c. binaires deposes par les installations des autres versions : 19 Mio par version, deja copies dans les emplacements
+  # de QIARA Plus. Tout sauf ceux de ce paquet, sans liste de versions a tenir a jour (S-20)
+  for f in "$OQC"/openqiarad-claude-v[0-9][0-9] "$OQC"/openqiarad-claude-v[0-9][0-9]-compact "$OQC"/openqiarad-claude-v[0-9][0-9]*.sha256; do
+    case "$f" in "$V20"|"$V20.sha256"|"$V20C"|"$V20C.sha256") continue;; esac
+    [ -f "$f" ] && rm -f "$f"
+  done
 
-  # 5. redemarrage
+  # 5. redemarrage, alarme desarmee. L'installation est notee faite avant l'attente : une coupure de courant pendant
+  # celle-ci vaut redemarrage, il ne reste alors que la verification
+  rm -f "$OQC/A-INSTALLER" "$ESSAIS"; : > "$OQC/A-VERIFIER"; sync
+  attendre_desarmement
   etat "redemarrage"
-  rm -f "$OQC/A-INSTALLER"; : > "$OQC/A-VERIFIER"; sync
   log "installation terminee : redemarrage pour appliquer les reglages video (codec, debit, image cle)"
   if [ -d /tmp/qp/cmd ] && is_launcher; then : > /tmp/qp/cmd/reboot-installation; sleep 60; fi   # par le surveillant (journal, instantane)
   $REBOOT_CMD
+}
+
+# installer_compter : joue l'installation et compte ses echecs. Un echec laisse A-INSTALLER, donc l'etape est rejouee au
+# demarrage suivant ; au 3e echec elle ne l'est plus, et l'etat dit comment reprendre (S-03), sauf si la camera n'a plus
+# son programme. Une coupure de courant en cours d'installation n'est pas comptee : l'installation reprend au demarrage
+# suivant, comme avant.
+installer_compter() {
+  do_install && return 0
+  [ -e "$OQC/A-INSTALLER" ] || return 0   # deja close (binaire d'origine remis), ou redemarrage ordonne
+  n=$(cat "$ESSAIS" 2>/dev/null); case "$n" in ''|*[!0-9]*) n=0;; esac; n=$((n + 1))
+  echo "$n" > "$ESSAIS"; e=$(cat "$ETAT" 2>/dev/null); e=${e#echec : }
+  if [ ! -s "$APP" ] || [ -e "$ESSAI_SWAP" ]; then
+    # plus de programme, ou binaire d'origine pas encore remis : seul l'installeur le fait (recover_app, recover_swap), il
+    # doit donc revenir a chaque demarrage, quel que soit le nombre d'essais (R5-03)
+    sync; etat "echec : $e ; le programme de la camera n'a pas encore pu etre remis (carte SD usee ou pleine ?) : nouvel essai a chaque prochain demarrage de la camera"
+  elif [ "$n" -ge 3 ]; then
+    rm -f "$OQC/A-INSTALLER" "$ESSAIS"; sync
+    etat "echec : installation arretee apres $n essais ; elle ne sera plus rejouee au demarrage. Pour reprendre, relancer l'outil de mise a niveau. Raison : $e"
+  else sync; etat "echec : $e (essai $n sur 3 : nouvel essai au prochain demarrage de la camera, ou relancer l'outil de mise a niveau)"; fi
 }
 
 # ---------------------------------------------------------------- 6. verification
@@ -257,7 +312,7 @@ do_verify() {
   sleep 30
   R=$OQC/rapport.txt; ok=1
   {
-    echo "Rapport d'installation OpenQIARA Claude V19 / QIARA Plus v10 - $(date '+%Y-%m-%d %H:%M:%S')"
+    echo "Rapport d'installation OpenQIARA Claude V20 / QIARA Plus v10 - $(date '+%Y-%m-%d %H:%M:%S')"
     echo
     p=$(app_pid); [ -n "$p" ] && echo "OK   OpenQiara en marche (pid $p, depuis $(pid_age "$p") s)" || { echo "KO   OpenQiara absent"; ok=0; }
     port80 && echo "OK   interface web : port 80 ouvert" || { echo "KO   port 80 ferme"; ok=0; }
@@ -273,11 +328,11 @@ do_verify() {
       case "$rs" in factory) rb=$DATA/qp/slots/factory/openqiarad;; good|prev|new) rb=/media/qp/slots/$rs/openqiarad;; *) rb=;; esac
     else rb=$APP; fi
     cur=; [ -n "$rb" ] && cur=$(sha_of "$rb")
-    w1=; w2=; [ -s "$V19.sha256" ] && read -r w1 _x < "$V19.sha256"; [ -s "$V19C.sha256" ] && read -r w2 _x < "$V19C.sha256"
+    w1=; w2=; [ -s "$V20.sha256" ] && read -r w1 _x < "$V20.sha256"; [ -s "$V20C.sha256" ] && read -r w2 _x < "$V20C.sha256"
     if [ -z "$w1$w2" ]; then echo "--   version en service non controlee (empreintes du paquet absentes de $OQC)"
-    elif [ -n "$cur" ] && { [ "$cur" = "$w1" ] || [ "$cur" = "$w2" ]; }; then echo "OK   version en service : OpenQIARA Claude V19"
+    elif [ -n "$cur" ] && { [ "$cur" = "$w1" ] || [ "$cur" = "$w2" ]; }; then echo "OK   version en service : OpenQIARA Claude V20"
     else
-      echo "KO   la version en service n'est pas OpenQIARA Claude V19 (empreinte $(echo "${cur:-inconnue}" | cut -c1-12)) : essai annule par QIARA Plus ? $(cat /tmp/qp/last_update_result "$DATA/qp/state/last_update_result" 2>/dev/null | head -n 1 | cut -c1-120)"; ok=0
+      echo "KO   la version en service n'est pas OpenQIARA Claude V20 (empreinte $(echo "${cur:-inconnue}" | cut -c1-12)) : essai annule par QIARA Plus ? $(cat /tmp/qp/last_update_result "$DATA/qp/state/last_update_result" 2>/dev/null | head -n 1 | cut -c1-120)"; ok=0
     fi
     hl=; for q in /proc/[0-9]*; do [ "$(cat "$q/comm" 2>/dev/null)" = hlcamd ] && hl=$(tr '\0' ' ' < "$q/cmdline"); done
     [ -n "$hl" ] && echo "OK   hlcamd : $(echo "$hl" | grep -oE -- '--(use-h26[45]|1080p-bitrate [0-9]+|gop-denum [0-9]+|iv-detection [01])' | tr '\n' ' ')" || { echo "KO   hlcamd absent"; ok=0; }
@@ -311,10 +366,11 @@ case "${1:-auto}" in
   auto|verifier) ;;
   *)        echo "usage : sh installer.sh [auto|verifier|etat]"; exit 2 ;;
 esac
-# verrou : un seul installer.sh a la fois ; un verrou laisse par un installeur tue (pid disparu) est repris
+# verrou : un seul installer.sh a la fois ; un verrou laisse par un installeur tue (pid disparu, ou repris
+# par un autre programme) est repris
 if ! mkdir "$LOCK" 2>/dev/null; then
   lp=$(cat "$LOCK/pid" 2>/dev/null)
-  if [ -n "$lp" ] && [ -d "/proc/$lp" ]; then echo "installer.sh tourne deja (pid $lp)"; exit 0; fi
+  if [ -n "$lp" ] && tr '\0' ' ' < "/proc/$lp/cmdline" 2>/dev/null | grep -q installer.sh; then echo "installer.sh tourne deja (pid $lp)"; exit 0; fi
   rm -rf "$LOCK"; mkdir "$LOCK" 2>/dev/null || { echo "verrou $LOCK impossible"; exit 1; }
 fi
 echo $$ > "$LOCK/pid"
@@ -322,5 +378,5 @@ trap 'rm -rf "$LOCK"' EXIT
 recover_app
 case "$1" in
   verifier) do_verify ;;
-  *)        if [ -e "$OQC/A-INSTALLER" ]; then recover_swap && do_install; elif [ -e "$OQC/A-VERIFIER" ]; then do_verify; fi ;;
+  *)        if [ -e "$OQC/A-INSTALLER" ]; then recover_swap && installer_compter; elif [ -e "$OQC/A-VERIFIER" ]; then do_verify; fi ;;
 esac

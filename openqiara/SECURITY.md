@@ -13,9 +13,8 @@ Ce qui est considéré _hors périmètre_ aujourd'hui :
   pas suffisantes pour un attaquant non-LAN.
 - Attaque depuis un autre appareil malveillant déjà présent sur le même
   réseau Wi-Fi. La caméra accepte des commandes via MQTT, HomeKit et son
-  API HTTP locale ; un attaquant LAN actif peut potentiellement piloter
-  l'alarme, redémarrer la caméra, ou (avec le flag `-debug`) envoyer des
-  paquets bruts au MCU.
+  API HTTP locale ; sans mot de passe, ou avec un compte du courtier MQTT, un
+  tel appareil peut piloter l'alarme.
 
 Le trafic MQTT peut être **chiffré (TLS/mTLS)** contre l'écoute et
 l'usurpation sur le LAN : utiliser un schéma de broker `ssl://` et les
@@ -31,40 +30,30 @@ Ce qui est considéré _dans périmètre_ :
 - La récupération en cas de bricolage utilisateur (backups SD documentés
   dans le README).
 
-## Limitations sécurité connues (à corriger)
+## Limitations sécurité connues
 
-Toutes documentées dans [`README.md`](README.md) § "Limitations connues",
-listées ici pour référence :
-
-- Mot de passe admin stocké en clair dans `/data/openqiara.json`
-- HTTP Basic Auth sans comparaison constant-time → timing leak théorique
-- Pas de rate limiting sur l'auth
-- Web UI : certains points d'injection HTML non échappés systématiquement
-- `/events` (push hl_event_collectd → openqiarad) accessible sans auth
-- Endpoints `/api/v1/commands/debug/pkt` et `/api/v1/commands/debug/siren/sequence` activables
-  via `-debug` — peuvent brick le MCU (opcodes `0x03`, `0x08`)
-- Le boot script ouvre tous les ports en INPUT (politique ACCEPT all). Restreignable
-  via `/data/post_boot.sh` (voir [`docs/install.md`](docs/install.md)), IPv4 seulement
-
-Le durcissement est planifié mais ne doit pas être considéré comme acquis.
+- Le flux RTSP n'a pas de mot de passe. Depuis OpenQIARA Claude V20, la vidéo,
+  en RTSP comme dans la page, est réservée à la maison (ou à un VPN), sauf
+  réglage `rtsp.allow_remote`, qui ouvre les deux (la page garde son mot de passe).
+- La page est en HTTP : le mot de passe circule en clair sur le réseau.
+- Sans mot de passe, tout appareil de la maison pilote la caméra.
+- Tout compte du courtier MQTT peut commander la caméra, y compris désarmer
+  sans code (voir [`docs/mqtt.md`](docs/mqtt.md) § « Droits du courtier »).
+- Le script de démarrage ouvre tous les ports, et la caméra ne filtre rien en
+  IPv6. Un réglage, éteint par défaut, coupe l'IPv6 du Wi-Fi ; il est sans
+  effet si HomeKit est activé et n'a pas encore été essayé sur une caméra (voir
+  [`docs/install.md`](docs/install.md)).
+- Les endpoints `/api/v1/commands/debug/pkt` et
+  `/api/v1/commands/debug/siren/sequence`, activables via `-debug`, peuvent
+  bloquer le microcontrôleur.
 
 ## Signaler une vulnérabilité
 
-Pour les questions de sécurité sensibles, préférer un canal privé :
+Pour la distribution OpenQIARA Claude et ce qu'elle ajoute, suivre le
+[`SECURITY.md`](../SECURITY.md) à la racine. Pour le projet d'origine
+OpenQiara : [Security Advisories de l'amont](https://github.com/Caligone/openqiara/security/advisories/new).
 
-1. **Issue GitHub privée** : ouvrir une advisory via
-   [GitHub Security Advisories](https://github.com/Caligone/openqiara/security/advisories/new).
-2. **Sinon, issue publique** sur https://github.com/Caligone/openqiara/issues
-   en commençant le titre par `[security]`.
+## Pas de support garanti
 
-Les vulnérabilités triviales (cf. liste "Limitations sécurité connues"
-ci-dessus) sont déjà connues — pas la peine de les signaler. En revanche,
-**tout chemin d'exploitation distant non documenté** (ex : RCE via une
-requête HTTP, exploit non-LAN, exfiltration de credentials) mérite un
-report rapide.
-
-## Pas de support stable
-
-Tant que le projet est en alpha, il n'y a pas d'engagement de réponse
-sous délai, ni de release de sécurité tagguée. Les correctifs sont
-poussés directement sur `master`.
+Projet personnel : aucun délai de réponse n'est promis. Une correction sort
+dans la version suivante.

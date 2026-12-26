@@ -137,6 +137,12 @@ Activation dans `openqiara.json` :
 
 URL : `rtsp://<camera>:8554/openqiara`
 
+Le flux n'a **pas de mot de passe** et porte le son de la pièce (micro). Depuis
+la V20, il ne se donne qu'aux adresses de la maison (ou d'un VPN), même quand un
+mot de passe est réglé sur la page. La vidéo montrée dans la page suit la même
+règle. Pour les ouvrir à toute adresse : `"allow_remote": true` dans la partie
+`rtsp`, puis redémarrer (la page garde son mot de passe).
+
 Le pipeline (mediahub) est partagé avec la sortie HomeKit et le HLS ; seul
 le transport diffère. Le flux
 démarre à la demande (première connexion RTSP) et s'arrête quand le dernier

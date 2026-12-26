@@ -37,6 +37,7 @@ func newRig(t *testing.T, codec string) *keeperRig {
 	r.Proc, r.EUPIDFile, r.MACFile = filepath.Join(d, "proc"), filepath.Join(d, "eupid"), filepath.Join(d, "mac")
 	r.PauseFile = filepath.Join(d, "arret")
 	r.StateFile = filepath.Join(d, "gardien")
+	r.LogFile = filepath.Join(d, "hlcamd.log")
 	r.Settle = 0
 	r.Grace = 15 * time.Millisecond
 	r.signal = func(pid int, _ syscall.Signal) error { r.stopped.Store(int32(pid)); r.kill(pid); return nil }

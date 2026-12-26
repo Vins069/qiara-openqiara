@@ -9,7 +9,8 @@ import (
 )
 
 // State est la mémoire persistante de la mise à jour signée (/data/qp/sigupdate.json) :
-// une écriture par vérification (toutes les 6 h au plus) et quelques-unes par version installée.
+// une écriture par vérification (au plus une toutes les 6 h tant que le résultat reste le même) et
+// quelques-unes par version installée.
 type State struct {
 	LastCheck   time.Time `json:"last_check,omitempty"`
 	Result      string    `json:"result,omitempty"`  // code court, voir les constantes Res*

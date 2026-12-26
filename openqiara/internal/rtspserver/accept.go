@@ -8,9 +8,8 @@ import (
 )
 
 // acceptListener ferme, dès l'acceptation, les connexions dont l'adresse
-// distante est refusée par accept (OpenQIARA Claude V19 : sans mot de passe
-// sur la page, le flux RTSP, qui n'a pas d'authentification, ne se donne
-// qu'aux adresses de la maison). Rien d'autre n'est touché : une connexion
+// distante est refusée par accept (OpenQIARA Claude : le flux RTSP, qui n'a pas
+// d'authentification, ne se donne qu'aux adresses de la maison). Rien d'autre n'est touché : une connexion
 // acceptée est rendue telle quelle à gortsplib, et le flux passe comme avant.
 type acceptListener struct {
 	net.Listener
@@ -37,7 +36,7 @@ func (l *acceptListener) Accept() (net.Conn, error) {
 		now, last := time.Now().Unix(), l.said.Load()
 		if now-last >= 60 && l.said.CompareAndSwap(last, now) {
 			l.refused.Add(-n)
-			l.log.Warn("rtsp: connexion refusée, adresse hors du réseau de la maison (aucun mot de passe réglé sur la page)", "adresse", from, "refus", n)
+			l.log.Warn("rtsp: connexion refusée, adresse hors du réseau de la maison (VPN, ou réglage rtsp.allow_remote pour l'ouvrir)", "adresse", from, "refus", n)
 		}
 	}
 }

@@ -22,6 +22,14 @@ fin() { if [ "$RW" = 1 ]; then sync; $MNT -o remount,ro / && echo "partition sys
 trap fin EXIT
 T=
 
+# copie_saine fiche : la copie de securite est entiere. D'apres ses empreintes ; pour une copie faite avant la V20 (sans
+# empreintes) : autant de lignes que la fiche en place, dont la neutralisation ne change pas le nombre de lignes.
+copie_saine() {
+  c=$S/fbxupstart.d/$1; [ -s "$c" ] || return 1
+  if [ -s "$S/SHA256SUMS" ]; then [ "$(awk -v n="$1" '$2==n {print $1}' "$S/SHA256SUMS")" = "$(sha256sum "$c" | cut -d' ' -f1)" ]
+  elif [ -e "$D/$1" ]; then [ "$(wc -l < "$c")" -eq "$(wc -l < "$D/$1")" ]; fi
+}
+
 case "${1:-}" in
 liste)
   for s in $INERTES; do echo "-- $s ($(ls -l "$D/$s" 2>/dev/null | cut -c1-10))"; grep -nE '^[[:space:]]*(signals|event\.)' "$D/$s"; done
@@ -29,9 +37,12 @@ liste)
 neutraliser)
   echo "== neutralisation, debut $(date '+%Y-%m-%d %H:%M:%S')"
   [ -d "$S" ] && { echo "ECHEC : copie de securite deja presente ($S) : un passage a deja eu lieu, rien refait"; exit 1; }
-  mkdir -p "$S/fbxupstart.d" || exit 1
-  cp -p "$D"/* "$S/fbxupstart.d/" && sync && echo "$(ls "$S/fbxupstart.d" | wc -l) fiches copiees dans $S" || { echo "ECHEC : copie de securite impossible"; rm -rf "$S"; exit 1; }
-  for s in $INERTES; do [ -f "$D/$s" ] && { cmp -s "$D/$s" "$S/fbxupstart.d/$s" || { echo "ECHEC : copie de securite differente : $s, abandon"; exit 1; }; }; done
+  # copie faite a cote, comparee, puis renommee (S-11) : une copie interrompue ne porte jamais le nom definitif
+  P=$S.partiel; rm -rf "$P"; mkdir -p "$P/fbxupstart.d" || exit 1
+  cp -p "$D"/* "$P/fbxupstart.d/" || { echo "ECHEC : copie de securite impossible"; rm -rf "$P"; exit 1; }
+  for f in "$D"/*; do cmp -s "$f" "$P/fbxupstart.d/${f##*/}" || { echo "ECHEC : copie de securite differente : ${f##*/}, abandon"; rm -rf "$P"; exit 1; }; done
+  ( cd "$P/fbxupstart.d" && sha256sum * ) > "$P/SHA256SUMS" && sync && mv "$P" "$S" && sync || { echo "ECHEC : copie de securite impossible"; rm -rf "$P"; exit 1; }
+  echo "$(ls "$S/fbxupstart.d" | wc -l) fiches copiees dans $S"
   T=$(mktemp -d /tmp/svc.XXXXXX)
   $MNT -o remount,rw / || { echo "ECHEC : remount rw impossible : abandon, rien modifie"; exit 1; }
   RW=1
@@ -51,8 +62,15 @@ retour)
   [ -d "$S/fbxupstart.d" ] && [ -n "$(ls "$S/fbxupstart.d" 2>/dev/null)" ] || { echo "copie de securite absente : rien fait"; exit 1; }
   $MNT -o remount,rw / || { echo "remount rw impossible"; exit 1; }
   RW=1
-  for f in "$S"/fbxupstart.d/*; do n=$(basename "$f"); cp -p "$f" "$D/$n.tmp" && mv -f "$D/$n.tmp" "$D/$n" && echo "restaure : $n"; done
+  ko=0
+  for f in "$S"/fbxupstart.d/*; do
+    n=${f##*/}; cmp -s "$f" "$D/$n" && continue   # deja la fiche d'origine
+    if ! copie_saine "$n"; then echo "ECHEC : la copie de securite de $n est abimee : elle n'est pas remise, la fiche en place reste"; ko=1; continue; fi
+    if cp -p "$f" "$D/$n.tmp" && cmp -s "$f" "$D/$n.tmp" && mv -f "$D/$n.tmp" "$D/$n"; then echo "restaure : $n"
+    else rm -f "$D/$n.tmp"; echo "ECHEC : $n non remise"; ko=1; fi
+  done
   sync
+  [ "$ko" = 0 ] || { echo "retour incomplet (voir ECHEC ci-dessus) : la copie de securite est gardee dans $S"; exit 1; }
   mv "$S" "$S.restauree-$(date +%Y%m%d-%H%M%S)" && echo "copie de securite mise de cote : un nouveau passage du neutraliseur est possible"
   echo "effet complet au prochain redemarrage"
   ;;

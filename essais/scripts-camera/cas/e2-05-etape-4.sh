@@ -5,7 +5,8 @@
 . /banc/paquets/tient/commun.sh
 NEUF=/banc/paquets/tient/camera/boot.sh
 bloc_post_boot > /pc/bloc.txt
-etape4() { cam "$(script_etape4)" > /pc/sortie 2>&1; RC=$?; }
+sha() { sha256sum "$1" | cut -d" " -f1; }
+etape4() { cam "$(script_etape4 "${1:-connu}" "${2-$(sha /data/boot.sh)}")" > /pc/sortie 2>&1; RC=$?; }
 neuve() { rm -rf /data/* /media/oqc; camera_base; cp "$NEUF" /media/oqc/boot.sh; cp /pc/bloc.txt /media/oqc/post_boot-bloc.txt; AV=$(empreinte /data/boot.sh); PB=$(empreinte /data/post_boot.sh); }
 restes() { ls /data | grep -c 'tmp$'; }
 remplir() { dd if=/dev/zero of=/data/remplissage bs=1k count="$1" 2>/dev/null; }   # remplir <Kio> ; « tout » : jusqu au bout
@@ -19,9 +20,18 @@ bon "bloc en tete de post_boot.sh, copie gardee, aucun reste" 'head -n 1 /data/p
 S=$(cat /data/boot.sh /data/post_boot.sh | sha256sum); etape4
 bon "second passage : rien ne change, rien n'est annonce" '[ $RC = 0 ] && [ "$S" = "$(cat /data/boot.sh /data/post_boot.sh | sha256sum)" ] && ! dit remplace && [ "$(empreinte /data/boot.sh.avant-v16)" = "$AV" ]'
 
-neuve; echo "# ma ligne a moi" >> /data/boot.sh; MIEN=$(empreinte /data/boot.sh); echo "copie d une tres ancienne installation" > /data/boot.sh.avant-v16; etape4
-bon "script modifie par l'utilisateur : remplace, mais sa copie est sur la camera (.precedent)" '[ $RC = 0 ] && cmp -s "$NEUF" /data/boot.sh && [ "$(empreinte /data/boot.sh.precedent)" = "$MIEN" ] && dit "/data/boot.sh.precedent"'
+neuve; echo "# ma ligne a moi" >> /data/boot.sh; MIEN=$(empreinte /data/boot.sh); echo "copie d une tres ancienne installation" > /data/boot.sh.avant-v16; etape4 personnel
+bon "script personnel, remplacement accepte : remplace, copie a son nom (.personnel-<empreinte>) et .precedent" '[ $RC = 0 ] && cmp -s "$NEUF" /data/boot.sh && [ "$(empreinte /data/boot.sh.precedent)" = "$MIEN" ] && [ "$(empreinte /data/boot.sh.personnel-$(echo "$MIEN" | cut -c1-12))" = "$MIEN" ] && dit "/data/boot.sh.personnel-"'
 bon "l'ancienne copie .avant-v16 n'est pas ecrasee" 'grep -q "tres ancienne" /data/boot.sh.avant-v16'
+neuve; echo "# ma ligne a moi" >> /data/boot.sh; MIEN=$(empreinte /data/boot.sh); etape4 garder
+bon "script personnel garde (S-05) : pas un octet change, dit, le bloc de post_boot.sh est place" '[ $RC = 0 ] && [ "$(empreinte /data/boot.sh)" = "$MIEN" ] && ! dit "boot.sh remplace" && dit "garde tel quel" && [ ! -e /data/boot.sh.precedent ] && head -n 1 /data/post_boot.sh | grep -q ">>> openqiara-claude"'
+neuve; echo "# ma ligne a moi" >> /data/boot.sh; MIEN=$(empreinte /data/boot.sh); cam "$(script_etape4)" > /pc/sortie 2>&1
+bon "sans choix explicite, l'etape 4 ne remplace rien" '[ "$(empreinte /data/boot.sh)" = "$MIEN" ]'
+neuve; echo "# ma ligne a moi" >> /data/boot.sh; MIEN=$(empreinte /data/boot.sh); C=/data/boot.sh.personnel-$(echo "$MIEN" | cut -c1-12); echo tronque > "$C"; tout; etape4 personnel
+bon "script personnel, carte pleine : pas de remplacement sans copie entiere" '[ $RC != 0 ] && dit ECHEC && [ "$(empreinte /data/boot.sh)" = "$MIEN" ] && [ "$(restes)" = 0 ]'
+
+neuve; etape4 connu ''; r=$RC; etape4 connu "$(sha "$NEUF")"
+bon "R5-04, empreinte de depart absente ou differente : pas remplace, dit, aucune copie ecrite" '[ $r != 0 ] && [ $RC != 0 ] && dit "a change" && [ "$(empreinte /data/boot.sh)" = "$AV" ] && [ ! -e /data/boot.sh.precedent ]'
 
 neuve; : > /data/boot.sh.avant-v16; etape4
 bon "copie .avant-v16 vide (reste d'une carte pleine) : refaite" '[ $RC = 0 ] && [ "$(empreinte /data/boot.sh.avant-v16)" = "$AV" ]'
@@ -52,7 +62,7 @@ neuve; printf '#!/bin/bash\nif true; then\n' > /media/oqc/boot.sh; etape4
 bon "nouveau boot.sh refuse par le shell de la camera : l'ancien reste" '[ $RC != 0 ] && dit ECHEC && [ "$(empreinte /data/boot.sh)" = "$AV" ] && [ "$(restes)" = 0 ]'
 
 # 150 arrets brutaux au hasard pendant l'etape : boot.sh est toujours l'ancien ou le nouveau, entier et executable
-neuve; anc=0; nouv=0; autre=0; N=$(empreinte "$NEUF"); SC=$(script_etape4)
+neuve; anc=0; nouv=0; autre=0; N=$(empreinte "$NEUF"); SC=$(script_etape4 connu "$(sha /data/boot.sh)")
 for i in $(seq 1 150); do
   ancien_boot /data/boot.sh; rm -f /data/boot.sh.avant-v16 /data/boot.sh.precedent /data/*.tmp
   /banc/bin/shcam -c "$SC" > /dev/null 2>&1 & p=$!

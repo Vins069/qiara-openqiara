@@ -145,7 +145,11 @@ done
 
 > ⚠️ À utiliser en connaissance de cause :
 > - **IPv6 n'est pas filtré** (le kernel n'a pas `ip6tables`) : l'allowlist se
->   contourne par l'adresse IPv6 de la caméra.
+>   contourne par l'adresse IPv6 de la caméra. Réglage (V20), éteint par
+>   défaut : `"network": {"disable_ipv6": true}` dans `/data/openqiara.json`,
+>   puis redémarrer la caméra. OpenQiara coupe alors l'IPv6 du Wi-Fi à chaque
+>   démarrage, sauf si HomeKit est activé. **Pas encore essayé sur une
+>   caméra** : pour revenir en arrière, retirer la ligne et redémarrer.
 > - **HomeKit casse** (port 51827) sauf si tu ajoutes tes appareils Apple, dont
 >   l'IP change avec le DHCP.
 > - L'UDP reste ouvert : le bloquer casse le renouvellement DHCP et le flux RTP.

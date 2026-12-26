@@ -4,7 +4,31 @@
 msg()  { printf '%s\n' "$*"; }
 ok()   { printf '  ok    %s\n' "$*"; }
 info() { printf '  info  %s\n' "$*"; }
-err()  { printf 'ERREUR : %s\n' "$*" >&2; exit 1; }
+err()  { ERR_DITE=1; printf 'ERREUR : %s\n' "$*" >&2; exit 1; }   # ERR_DITE : la raison de l'arret est deja affichee
+# signaux_attraper : Ctrl-C, fenetre fermee ou arret demande font sortir avec le code habituel (128 + signal). Sans cela, bash
+# joue la fonction de fin avec le code de la derniere commande reussie (0) : elle croit que tout s'est bien passe (R5-02, R5-06).
+# signaux_ignorer : a partir de la, ils n'interrompent plus rien, ni l'outil ni les commandes qu'il lance.
+# INTERROMPU=1 : l'arret vient d'un de ces signaux, et non d'une commande en echec.
+INTERROMPU=0
+signaux_attraper() {
+  trap 'INTERROMPU=1; exit 129' HUP; trap 'INTERROMPU=1; exit 130' INT; trap 'INTERROMPU=1; exit 131' QUIT
+  trap 'INTERROMPU=1; exit 141' PIPE; trap 'INTERROMPU=1; exit 143' TERM
+}
+signaux_ignorer() { trap '' HUP INT QUIT PIPE TERM; }
+
+# option_valeur <option> <nombre d'arguments restants> <argument suivant> : une option sans sa valeur est refusee, avec un message.
+option_valeur() {
+  if [ "$2" -lt 2 ]; then err "l'option $1 attend une valeur juste apres elle (voir --aide)"; fi
+  case "$3" in --*) err "l'option $1 attend une valeur juste apres elle, pas une autre option (lu : $3 ; voir --aide)";; esac
+}
+# demander <question> : pose la question ; la reponse va dans REPONSE. Entree fermee (pas de terminal) : arret, avec la raison.
+demander() {
+  REPONSE=""
+  printf '%s' "$1"
+  if ! read -r REPONSE && [ -z "$REPONSE" ]; then
+    msg ""; err "aucune reponse possible (entree fermee) : arret, rien n'a ete ecrit. Lancer l'outil dans une fenetre de terminal, ou ajouter --oui pour accepter sans question"
+  fi
+}
 
 # cfg_charger fichier : lit les lignes NOM=valeur dans des variables CFG_NOM (guillemets et fins de ligne Windows retires).
 cfg_charger() {
@@ -148,7 +172,7 @@ EOF
 fichier_installation() {
   printf '%s\n' "# Choix de l'installation (fabrique par l'outil d'installation, lu par installer.sh)" \
     "QIARA_PLUS=$QIARA_PLUS" "SERVICES_CLOUD=$SERVICES_CLOUD" "SSH_SECOURS_PORT=$SSH_SECOURS" \
-    "MENAGE_720P=${MENAGE_720P:-non}" > "$1"
+    "MENAGE_720P=${MENAGE_720P:-non}" "ALARME_ARMEE=$(if [ "${ALARME_ARMEE:-0}" = 1 ]; then echo oui; else echo non; fi)" > "$1"
 }
 
 # menage_demander occupation [maintenant] : propose d'effacer les anciens enregistrements de l'application Qiara
@@ -178,16 +202,37 @@ bloc_post_boot() {
     "$BLOC_FIN"
 }
 
+# BOOT_PUBLIES : les scripts de demarrage (boot.sh) publies par OpenQIARA Claude, par empreinte. Tout autre script est
+# personnel : modifie par l'utilisateur, ou pose par un autre outil. Seul endroit ou les outils ont cette liste ; un essai
+# la compare a celle du programme (bootsh.Published) et au script de ce paquet (cas/s-05-boot-personnel.sh).
+BOOT_PUBLIES="19a30e100809bcc8a07873093e9961d644c23a6517802e339e0d7caf04e02e10:V15
+c401f128159167844861915d08c9f4bc079333f1f9e3ae1482babeb523ca91e6:V16_ou_V17
+fc8638117c0fb1972335af4182bbbd41a8ec4697f903720f5b8d90de931e582a:V18
+eb80d3057c2f782267763a8b53dc4c9dde9e6b41847e653030dc6a92679e1697:V19"
+# boot_version empreinte : version du script publie qui a cette empreinte ; echec si aucune (script personnel).
+boot_version() {
+  local l
+  for l in $BOOT_PUBLIES; do if [ -n "$1" ] && [ "${l%%:*}" = "$1" ]; then printf '%s' "${l#*:}" | tr _ ' '; return 0; fi; done
+  return 1
+}
+
 # script_etape4 : le script joue SUR la camera a l'etape 4 de la mise a niveau par SSH (boot.sh et post_boot.sh), par
 # le shell de la camera (BusyBox ash). Regles (audit E2-05, essais/scripts-camera/cas/e2-05-etape-4.sh) :
 #   - chaque etape est controlee par un « if » : sous « set -e », un cp en echec au milieu d'une liste && n'arrete PAS
 #     le script, qui annoncait alors « boot.sh remplace » sur une carte pleine ;
 #   - toute copie est ecrite a cote, relue (cmp), puis renommee : une copie vide ou tronquee ne passe jamais pour une
 #     sauvegarde, et boot.sh est a tout instant l'ancien ou le nouveau, entier ;
-#   - le script en service est garde a chaque remplacement (/data/boot.sh.precedent), meme modifie par l'utilisateur ;
+#   - le script en service est garde a chaque remplacement (/data/boot.sh.precedent) ;
 #   - le nouveau boot.sh est lu sans erreur par /bin/bash (son shell) avant de prendre la place de l'ancien.
+# script_etape4 <choix> <empreinte>, pour /data/boot.sh (S-05) :
+#   connu      script publie par OpenQIARA Claude : il est remplace ;
+#   personnel  script personnel dont l'utilisateur a accepte le remplacement : une copie de plus, a son nom
+#              (/data/boot.sh.personnel-<empreinte>), qu'aucun passage suivant n'ecrase ;
+#   garder     (et tout autre mot, ou rien) boot.sh n'est pas touche.
+# <empreinte> (sha256) : celle du script sur lequel le choix a ete fait, au debut. Si /data/boot.sh n'est plus celui-la,
+# il n'est pas remplace : personne n'a donne son accord pour ce nouveau script (R5-04).
 # Codes de sortie : 4 = boot.sh non remplace, 3 = post_boot.sh non modifie ; dans les deux cas l'ancien reste en service.
-script_etape4() { cat <<'ETAPE4'
+script_etape4() { case "${1:-}" in connu|personnel) echo "BOOT=$1";; *) echo "BOOT=garder";; esac; echo "ATTENDU=${2:-}"; cat <<'ETAPE4'
 set -e
 garder() { # garder <fichier> <copie>
   rm -f "$2.tmp"
@@ -195,7 +240,18 @@ garder() { # garder <fichier> <copie>
   rm -f "$2.tmp"; return 1
 }
 rm -f /data/boot.sh.oqc.tmp /data/post_boot.sh.oqc.tmp /data/boot.sh.avant-v16.tmp /data/boot.sh.precedent.tmp /data/post_boot.sh.avant-v16.tmp
-if ! cmp -s /media/oqc/boot.sh /data/boot.sh; then
+if [ "$BOOT" = garder ]; then echo "votre script de demarrage est garde tel quel (/data/boot.sh)"
+elif ! cmp -s /media/oqc/boot.sh /data/boot.sh; then
+  if [ "$(sha256sum /data/boot.sh | cut -d" " -f1)" != "$ATTENDU" ]; then
+    echo "ECHEC /data/boot.sh a change depuis le debut de l operation : il n est pas remplace. Relancer l outil, il le regardera de nouveau"; exit 4
+  fi
+  if [ "$BOOT" = personnel ]; then
+    p=$(sha256sum /data/boot.sh | cut -c1-12); p=/data/boot.sh.personnel-$p; rm -f "$p.tmp"
+    if ! cmp -s /data/boot.sh "$p" && ! garder /data/boot.sh "$p"; then
+      echo "ECHEC copie de votre script de demarrage impossible (place sur /data ?) : rien n a ete change"; exit 4
+    fi
+    echo "votre script de demarrage est garde sur la camera : $p"
+  fi
   if [ ! -s /data/boot.sh.avant-v16 ] && ! garder /data/boot.sh /data/boot.sh.avant-v16; then
     echo "ECHEC copie de securite de boot.sh impossible (place sur /data ?) : rien n a ete change"; exit 4
   fi
@@ -238,7 +294,7 @@ ETAPE4
 }
 
 # paquet_verifier dossier : les fichiers de la camera sont presents et conformes a SHA256SUMS.
-PAQUET_FICHIERS="openqiarad-claude-v19 openqiarad-claude-v19-compact boot.sh qp-setup.sh installer.sh services-cloud.sh reglage.sh"
+PAQUET_FICHIERS="openqiarad-claude-v20 openqiarad-claude-v20-compact boot.sh qp-setup.sh installer.sh services-cloud.sh reglage.sh"
 paquet_verifier() {
   local d=$1 f w n
   [ -f "$d/SHA256SUMS" ] || err "paquet incomplet : $d/SHA256SUMS absent"

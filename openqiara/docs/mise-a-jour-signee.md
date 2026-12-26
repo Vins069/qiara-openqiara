@@ -7,20 +7,22 @@ retour arrière automatique). C'est l'alternative de la distribution à l'instal
 ajouts de la distribution et le lanceur de QIARA Plus.
 
 **Réglages de livraison (choix du propriétaire, 21/11/2026) : activée, dépôt `Vins069/qiara-openqiara`, une
-vérification toutes les 12 h. Elle reste inerte tant qu'aucune clé de publication n'est gravée dans le binaire**
-(`internal/sigupdate/keys.go`, liste vide dans les sources) : rien n'est lu sur Internet, rien n'est installé.
+vérification toutes les 12 h.** Les clés de publication sont gravées dans le binaire (`internal/sigupdate/keys.go`).
+Une construction dont la liste est vide reste inerte : rien n'est lu sur Internet, rien n'est installé.
 
 ## Ce qui se passe
 
 1. Toutes les 12 h par défaut (6 h au minimum, 7 jours au maximum), la première vérification 15 minutes après le
-   démarrage, `openqiarad` lit dans la **dernière release** du dépôt réglé (`signed_update.repo`, par défaut
+   démarrage (depuis la V20, plus tôt dans deux cas : une version annoncée mais **en attente**, par exemple alarme
+   armée, est regardée de nouveau toutes les 30 minutes ; un dépôt injoignable, après 1 heure), `openqiarad` lit dans la **dernière release** du dépôt réglé (`signed_update.repo`, par défaut
    `Vins069/qiara-openqiara`) deux petits fichiers :
    `update.json` et `update.json.sig` (pour un autre canal que `stable` : `update-<canal>.json`). Adresse :
    `https://github.com/<dépôt>/releases/latest/download/<fichier>`. Pas l'API GitHub (pas de limite de requêtes).
 2. Il contrôle la signature Ed25519 avec les clés gravées dans le binaire, puis le manifeste. Signature fausse :
    arrêt, rien n'est téléchargé.
 3. Il décide **avant de télécharger** : version plus récente que celle qui tourne (`seq`), canal identique,
-   `min_seq` satisfait, version pas déjà revenue en arrière, manifeste pas plus ancien que le plus récent déjà vu.
+   `min_seq` satisfait, version pas déjà revenue en arrière, manifeste pas plus ancien que le plus récent déjà vu,
+   numéro pas invraisemblable (plus de 1000 au-dessus du dernier connu : refusé sans être retenu, depuis la V20).
 4. Garde-fous : alarme **désarmée et état connu** (jamais alarme armée, jamais état inconnu), aucun essai de
    QIARA Plus en cours, QIARA Plus présent (`qp-guard` et `qp-update`) et son surveillant vivant, place
    suffisante sur la carte (deux fois la taille du binaire plus 16 Mio : le fichier téléchargé et la copie que
@@ -84,8 +86,10 @@ emplacement de QIARA Plus.
 - `seq` : entier strictement croissant, **jamais réutilisé**, égal au `seq` compilé dans le binaire (voir plus bas).
   Une caméra n'installe que `seq` supérieur à celui qui tourne et à celui d'une version déjà revenue en arrière.
   La numérotation est **commune à tous les canaux** (la caméra retient le plus grand `seq` vu, quel que soit le
-  canal) et **sans retour** : un `seq` publié par erreur trop grand (1000 au lieu de 18) fait refuser tous les
-  suivants jusqu'à 1001.
+  canal) et **sans retour** : un `seq` publié par erreur trop grand (1000 au lieu de 21) fait refuser tous les
+  suivants jusqu'à 1001. Deux garde-fous depuis la V20 : `oqsign sign` refuse un numéro à plus de 10 de la dernière
+  version publiée qu'il connaît (`lastPublishedSeq` dans `cmd/oqsign/main.go`, à relever à chaque version), sauf avec
+  `-allow-jump` ; une caméra refuse un saut de plus de 1000 sans le retenir. Les V17 à V19 n'ont pas ce second garde-fou.
 - `min_seq` : plus petit `seq` installé pour qu'une mise à jour directe soit permise (0 : aucune exigence). Sert à
   imposer un passage par une version intermédiaire.
 - `size` entre 1 000 000 et 24 000 000 octets (les bornes de `qp-update`).
@@ -103,19 +107,43 @@ go build -o oqsign ./cmd/oqsign                 # ou le binaire d'oqsign livré 
 ./oqsign keygen -out ~/cles/openqiara-maj.oqkey # crée le fichier en 0600, sans jamais écraser un fichier existant
 ```
 
-`keygen` n'affiche que la clé publique et son empreinte. À faire ensuite :
+`keygen` n'affiche que la clé publique et son empreinte. Depuis la V20, il demande deux fois une **phrase secrète**
+(12 caractères au moins, sans accent), qui chiffre la clé dans son fichier (scrypt, AES-256-GCM) ; `sign` et `pubkey` la
+redemandent. Elle se tape au clavier, dans un terminal : jamais en argument, jamais par un tube. **Phrase perdue = clé
+perdue** : la noter hors ligne, ailleurs que le fichier. `-no-passphrase` crée une clé en clair, pour les essais seulement.
+
+**Protéger une clé créée avant la V20.** Elle est en clair dans son fichier ; elle signe encore, avec un avertissement.
+
+```sh
+./oqsign protect -key ~/cles/openqiara-maj.oqkey -out ~/cles/openqiara-maj-protegee.oqkey  # demande la phrase deux fois
+./oqsign pubkey  -key ~/cles/openqiara-maj-protegee.oqkey                                  # même empreinte qu'avant
+```
+
+Ensuite seulement, supprimer l'ancien fichier **et toutes ses copies** (sauvegardes, clé USB, nuage) : c'est la même clé,
+sans protection. La même commande change la phrase d'une clé déjà protégée. Un `oqsign` d'avant la V20 ne lit pas une clé
+protégée (« format inattendu »).
+
+À faire après la création d'une clé :
 
 1. **Sauvegarder** le fichier de clé privée hors ligne (clé USB chiffrée, gestionnaire de mots de passe), **ailleurs
-   que sur le poste de signature**. Perdue, plus aucune version signée ne peut être publiée : il faudrait installer à
-   la main une version portant une nouvelle clé. Il n'y a qu'une clé : une clé de secours ne sert que si elle a été
-   gravée dans une version avant l'incident.
+   que sur le poste de signature**. Une clé perdue ne peut plus rien publier : c'est le rôle de la clé de secours (plus bas).
 2. Graver la clé **publique** : l'ajouter à `ProductionKeys` dans `internal/sigupdate/keys.go`, puis reconstruire.
    Avant de livrer une version : `SIGUPDATE_REQUIRE_PROD_KEY=1 go test ./internal/sigupdate` (échoue tant que la liste est vide).
 3. **Rotation** : graver l'ancienne et la nouvelle clé ensemble dans une version, signer cette version avec l'ancienne,
    puis les suivantes avec la nouvelle, et retirer l'ancienne à la version d'après.
-4. **Clé compromise** : le dépôt seul ne suffit pas à nuire (il faut la clé), mais celui qui a la clé peut signer.
-   Publier à la main (outil de mise à niveau) une version qui ne grave plus la clé compromise ; les caméras qui ne l'ont pas
-   reçue restent exposées jusque-là.
+4. **Clé de secours** (gravée depuis la V20). Deux clés sont inscrites, l'une ou l'autre suffit :
+
+   | Clé | Empreinte | Usage |
+   |---|---|---|
+   | principale | `5393667379ec8291` | signe toutes les versions |
+   | de secours | `9113b4e61a129320` | à ranger hors ligne, ne sert que si la principale est perdue ou volée |
+
+   Principale **perdue** : signer la version suivante avec la clé de secours, en y gravant une nouvelle clé de secours et
+   en retirant la clé perdue. Les V17 à V19 ne connaissent que la principale : elles refusent une version signée par la clé
+   de secours (`echec-signature`) et passent alors par la mise à niveau SSH.
+5. **Clé compromise** : le dépôt seul ne suffit pas à nuire (il faut la clé), mais celui qui a la clé peut signer.
+   Publier, signée par l'autre clé, une version qui ne grave plus la clé compromise : les V20 et suivantes l'installent
+   seules, les plus anciennes par l'outil de mise à niveau. Une caméra qui ne l'a pas reçue reste exposée jusque-là.
 
 `./oqsign pubkey -key <fichier>` réaffiche la clé publique ; `oqsign` refuse une clé privée lisible par d'autres
 (Linux, macOS). Sous Windows, qui n'a pas de droits Unix, `oqsign.exe` ne peut pas le contrôler : placer le fichier dans
@@ -124,12 +152,12 @@ un dossier réservé à son propriétaire (propriétés > Sécurité) et ne pas 
 ## Publier une version signée
 
 ```sh
-# 1. construire en donnant le seq (4e argument) : il est compilé dans le binaire (OQSEQ=17;)
-sh scripts/build-arm.sh v17 2026-11-20 openqiarad-claude-v17 17
+# 1. construire en donnant le seq (4e argument) : il est compilé dans le binaire (OQSEQ=20;)
+sh scripts/build-arm.sh v20 2026-12-25 openqiarad-claude-v20 20
 # 2. signer (le seq doit être celui du binaire ; oqsign refuse un fichier qui n'est pas un ELF ARM 32 bits)
-./oqsign sign -key ~/cles/openqiara-maj.oqkey -in openqiarad-claude-v17 -version v0.1.0-rc.23-claude-v17 -seq 17 -outdir release/
+./oqsign sign -key ~/cles/openqiara-maj.oqkey -in openqiarad-claude-v20 -version v0.1.0-rc.23-claude-v20 -seq 20 -outdir release/
 # 3. contrôler ce qui sera publié
-./oqsign verify -pub <clé publique> -manifest release/update.json -bin openqiarad-claude-v17
+./oqsign verify -pub <clé publique> -manifest release/update.json -bin openqiarad-claude-v20
 ```
 
 4. Créer la release GitHub **en brouillon**, y joindre les trois fichiers, puis la publier : une release n'est « latest »
@@ -144,10 +172,10 @@ sh scripts/build-arm.sh v17 2026-11-20 openqiarad-claude-v17 17
 
    ```sh
    B=https://github.com/<propriétaire>/<dépôt>/releases/latest/download
-   curl -sSLO $B/update.json && curl -sSLO $B/update.json.sig && curl -sSLO $B/openqiarad-claude-v19
-   ./oqsign verify -pub <clé publique> -manifest update.json -bin openqiarad-claude-v19
+   curl -sSLO $B/update.json && curl -sSLO $B/update.json.sig && curl -sSLO $B/openqiarad-claude-v20
+   ./oqsign verify -pub <clé publique> -manifest update.json -bin openqiarad-claude-v20
    ```
-8. **Le binaire signé est celui du paquet** (`paquet/OpenQIARA-Claude-V19.zip`, fichier `camera/openqiarad-claude-v19`),
+8. **Le binaire signé est celui du paquet** (`paquet/OpenQIARA-Claude-V20.zip`, fichier `camera/openqiarad-claude-v20`),
    reconstruit depuis le commit publié. Un `seq` n'est jamais porté par deux binaires différents : après publication,
    toute reconstruction qui change le binaire prend le `seq` suivant.
 
@@ -174,13 +202,27 @@ plus ancien que le plus récent déjà vu est refusé (anti-retour-arrière).
   remettrait en arrière seul. Coupé, rien n'est écrit sur `/data`. Activé (`PUT /api/v1/update/signed` avec
   `{"boot_script":true}`, ou la liste « Script de démarrage » de la page) : premier regard 15 minutes après le
   lancement, puis toutes les 30 minutes ; il faut QIARA Plus, la version validée et 1 Mio libre sur `/data` ; seul un
-  script publié (V17, V18) est remplacé, après écriture à côté, relecture et `bash -n` ; l'ancien est gardé
+  script publié (V17, V18 ; V19 aussi depuis la V20) est remplacé, après écriture à côté, relecture et `bash -n` ; l'ancien est gardé
   (`/data/boot.sh.avant-v19`). Retour à la main : `cp /data/boot.sh.avant-v19 /data/boot.sh` ; il n'est alors plus
-  remplacé (témoin `/data/boot.sh.pose-v19` ; le supprimer autorise de nouveau le remplacement). Pour la V20 : ajouter
-  l'empreinte du `boot.sh` de la V19 publiée à `bootsh.Published`.
+  remplacé (témoin `/data/boot.sh.pose-v19` ; le supprimer autorise de nouveau le remplacement).
 - **Une version écartée l'est pour de bon sur cette caméra.** Un essai raté une fois, même pour une cause passagère
   (Wi-Fi coupé pendant l'essai, vidéo absente 5 minutes), note la version en échec : elle n'est plus proposée à cette
   caméra. Remède côté propriétaire : publier un `seq` supérieur. Côté utilisateur : mise à niveau par SSH.
+
+## V20 : ce qui change
+
+- **Une caméra souvent armée finit par se mettre à jour.** Avant, elle ne regardait que toutes les 12 h : armée à ces deux
+  heures-là, elle restait « En attente » sans fin. Elle regarde maintenant toutes les 30 minutes tant qu'une version
+  l'attend, et s'installe dans la demi-heure qui suit le désarmement. Un téléchargement ou une relance qui échoue n'est
+  repris à ce rythme que trois fois pour une même version, puis à l'intervalle réglé. Le même résultat n'est écrit sur
+  la carte et au journal qu'une fois par 6 heures ; `last_check`, lui, suit chaque regard. Ne vaut que pour les mises à
+  jour **après** la V20 : c'est la V19 en service qui installe la V20, à son ancien rythme.
+- **Clé de secours** et **phrase secrète** : voir « La clé de signature ».
+- **Numéro invraisemblable** refusé, par `oqsign` puis par la caméra : voir `seq`.
+- **Script de démarrage.** Celui de la V20 est le même que celui de la V19, et son remplacement reste **coupé par
+  défaut**. Le témoin laissé par un remplacement (`/data/boot.sh.pose-v19`, dont le nom ne change plus) contient
+  l'empreinte du script posé : si c'est bien celui en place, ou s'il est plus ancien que lui, la version suivante peut
+  le remplacer. Un ancien script remis à la main reste, comme avant.
 
 ## Première installation et activation
 
@@ -219,7 +261,7 @@ Quatre entités de diagnostic, **seulement une fois une clé gravée** : « Mise
 À jour, En attente, Installation en essai, Installée, Retour arrière, Signature refusée, Version refusée, Dépôt injoignable,
 Erreur), « Version signée en service » (`seq`), « Dernière version signée vue », « Dernière vérification ». Le détail
 (`status.message`, `pending_seq`, `failed_seq`, `video_seq`) est dans `GET /api/v1/update/signed`. La mémoire est dans
-`/data/qp/sigupdate.json` (une écriture par vérification, écrite puis synchronisée sur la carte). L'effacer fait
+`/data/qp/sigupdate.json` (une écriture par vérification, au plus une par 6 h tant que le résultat ne change pas, écrite puis synchronisée sur la carte). L'effacer fait
 oublier le plus grand `seq` vu, les versions revenues en arrière ou quittées : à ne faire que pour réautoriser
 sciemment une version écartée. Le paquet `home-assistant/packages/openqiara_claude_v17_mise_a_jour_signee.yaml`
 notifie l'essai, l'installation, le retour arrière et les refus.
@@ -233,7 +275,7 @@ notifie l'essai, l'installation, le retour arrière et les refus.
 - Le contrôle du flux après la relance est fait par la version installée : il protège les mises à jour vers des
   versions qui le contiennent (V17 et suivantes). Cache fermé pendant tout l'essai, QIARA Plus valide la version
   sans constat vidéo ; le constat a lieu à l'ouverture suivante du cache (retour par `use-prev` si le flux manque).
-- Un seul propriétaire de clé : celui qui la détient peut signer.
+- Un seul propriétaire, deux clés : qui détient l'une des deux, avec sa phrase secrète, peut signer.
 - Il faut un accès HTTPS à `github.com` depuis la caméra (c'est déjà celui de l'OTA de l'amont), et une horloge
   réglée (NTP) : avant, les certificats sont refusés et la vérification échoue (`echec-reseau`).
 - La livraison est construite avec **Go 1.26.12** (ligne `toolchain` du `go.mod`, contrôlée par
@@ -250,7 +292,7 @@ notifie l'essai, l'installation, le retour arrière et les refus.
 | `desactivee` | coupée (`enabled` faux) |
 | `echec-reseau` | dépôt injoignable, fichier absent (release sans `update.json`), réponse trop grosse, somme ou taille du binaire différentes de celles signées |
 | `echec-signature` | signature absente, fausse, ou clé non gravée |
-| `refusee` | manifeste bien signé mais invalide (champ hors règles), canal différent, `seq` plus ancien que le plus récent vu, `min_seq` non atteint, version déjà revenue en arrière ou quittée |
+| `refusee` | manifeste bien signé mais invalide (champ hors règles), canal différent, `seq` plus ancien que le plus récent vu, `min_seq` non atteint, version déjà revenue en arrière ou quittée, numéro invraisemblable (plus de 1000 d'écart) |
 | `attente` | alarme armée ou état inconnu, essai de QIARA Plus en cours, QIARA Plus absent ou incomplet, place insuffisante ou illisible, flux vidéo absent avec la version en service (cache ouvert), relance non faite par QIARA Plus (essai annulé), retour demandé faute de flux mais alarme armée |
 | `installation` | version déposée chez QIARA Plus ; essai en cours |
 | `installee` / `retour-arriere` | issue de l'essai, constatée au démarrage suivant ou à la vérification suivante ; `retour-arriere` aussi quand on est revenu à une version antérieure (bouton, réinstallation) ou quand la version installée n'a pas rendu le flux vidéo |

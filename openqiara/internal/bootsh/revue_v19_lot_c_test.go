@@ -93,7 +93,12 @@ func TestDistributionDansLeDoute(t *testing.T) {
 		t.Error("lien tenu pour publié (le remplacement ne touche pas un lien non plus)")
 	}
 	// sans script embarqué (ne doit pas arriver) : un fichier vide ou égal à « rien » n'est pas publié
-	if Distribution(vrai, nil) {
+	// (V20 : le script embarqué est lui-même publié depuis la V19, il faut donc un autre contenu ici)
+	autre := filepath.Join(d, "autre")
+	if err := os.WriteFile(autre, []byte("#!/bin/bash\n# jamais publié\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if Distribution(autre, nil) {
 		t.Error("script reconnu sans référence")
 	}
 	if os.Geteuid() != 0 { // root lit tout : cas rejoué seulement sans ses droits

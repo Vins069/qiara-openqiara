@@ -120,6 +120,11 @@ func (h *sseHub) Unsubscribe(ch chan sseEvent) {
 
 // HandleEvents is the HTTP handler that upgrades the request to SSE.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	// Chaque abonné tient une place (maxSSEClients) : pas pour un autre site.
+	if fromOtherSite(r) {
+		writeErr(w, http.StatusForbidden, "flux d'événements refusé : il est demandé par un autre site que la page de la caméra")
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, http.StatusInternalServerError, "streaming non supporté par ce transport")

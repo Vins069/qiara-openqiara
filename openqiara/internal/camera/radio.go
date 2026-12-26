@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -44,18 +43,14 @@ type RadioClient struct {
 	BytecodeDir string // <bytecode hash>.bin
 	FbxhomeXML  string // glob of fbxhome's state files, imported once
 
-	// OnShutter is called once the shutter moved (the video pipeline
-	// follows it).
-	OnShutter func(ctx context.Context, open bool)
-
-	// nightMu serialises every write of hlcamd's day/night mode:
-	// SetShutter and ApplyNightVision may run in separate goroutines, and the
-	// "is the shutter open" decision must not be read from a flag another
-	// goroutine has not updated yet. shutterOpen is this client's own
-	// authoritative view, set inside SetShutter the moment the shutter moves,
-	// before OnShutter updates the stored ShutterClosed.
-	nightMu     sync.Mutex
-	shutterOpen bool
+	// OnShutter is called as soon as the shutter has moved, before hlcamd is
+	// told anything: it must not wait (the caller may be MQTT's thread).
+	// FollowShutter then has the video pipeline follow the last position, in
+	// the task of shutter.go. Both are set before the first move.
+	OnShutter     func(ctx context.Context, open bool)
+	FollowShutter func(ctx context.Context)
+	moveMu        sync.Mutex // SetShutter
+	shutter       shutterTask
 
 	keys    []domus.VendorKey // set by Connect
 	gateway uint32            // set by Connect
@@ -112,6 +107,9 @@ const pairingWindow = 2 * time.Minute
 // feedback_pairing_protocol, docs/re-bypass/09).
 const maxFailedPairings = 3
 
+// SensorSilence is the limit of the sensors other than the siren.
+const SensorSilence = 26 * time.Hour
+
 // silenceLimit is how long a served sensor may stay silent before it shows
 // unreachable. Every sensor sends a status heartbeat every ~12 h 20 (trial
 // logs 2026-10-02 → 10-08), the siren also a keepalive (55 0e) every
@@ -122,7 +120,7 @@ func silenceLimit(m radio.Model) time.Duration {
 	if m == radio.SRN {
 		return 30 * time.Minute
 	}
-	return 26 * time.Hour
+	return SensorSilence
 }
 
 var errRadioStopped = errors.New("radio: gateway stopped")
@@ -142,7 +140,7 @@ func NewRadioClient(mcu radioMCU, store *config.Store, log *slog.Logger) *RadioC
 		sirenCounter: make(map[int]uint32),
 		// The shutter's state as persisted: a restart keeps it, and the
 		// night-vision wish is applied against this until the next SetShutter.
-		shutterOpen: !store.Get().ShutterClosed,
+		shutter: shutterTask{open: !store.Get().ShutterClosed},
 	}
 }
 
@@ -1075,76 +1073,6 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-// SetShutter moves the privacy shutter through the MCU, and sets hlcamd's
-// IR-cut mode like fbxhome did for it (PR #41): the day position (night
-// vision off) while closed, or the IR-cut relay clicks all night behind the
-// shutter. While open it applies the person's night-vision wish
-// (Video.NightVision, auto by default): the shutter owns the mode, so the
-// wish is kept in the config and re-applied here on each open.
-func (c *RadioClient) SetShutter(ctx context.Context, open bool) error {
-	if err := c.mcu.SendShutter(open); err != nil {
-		return fmt.Errorf("radio: shutter: %w", err)
-	}
-	// Serialised with ApplyNightVision: shutterOpen is set here, the moment
-	// the shutter has moved, so a concurrent night-vision change can never
-	// read a stale "open" and leave IR forced behind a closed shutter.
-	c.nightMu.Lock()
-	c.shutterOpen = open
-	err := c.applyNightModeLocked(ctx, open)
-	c.nightMu.Unlock()
-	if err != nil {
-		return err
-	}
-	if c.OnShutter != nil {
-		c.OnShutter(ctx, open)
-	}
-	return nil
-}
-
-// nightModeTimeout bounds one fbxbusctl of the night mode (videoparams gives
-// the same command 8 s).
-const nightModeTimeout = 8 * time.Second
-
-// nightModeExec runs fbxbusctl; nil runs it for real (tests set it).
-var nightModeExec = func(ctx context.Context, settings string) ([]byte, error) {
-	return exec.CommandContext(ctx, "fbxbusctl", "set", "hlcamd", "video_settings", settings).CombinedOutput()
-}
-
-// applyNightModeLocked writes hlcamd's night_day_mode: the day position (off)
-// while the shutter is closed, else the stored wish. The caller holds nightMu.
-func (c *RadioClient) applyNightModeLocked(ctx context.Context, open bool) error {
-	mode := config.NightModeOff
-	if open {
-		mode = c.store.Get().Video.NightMode()
-	}
-	settings := fmt.Sprintf(`{"parameters":{"config.sensor.night_day_mode":{"val":%d}}}`, mode)
-	// délai maximal, comme videoparams. Le contexte de l'appelant
-	// (volet par MQTT, select « Vision de nuit ») n'a pas d'échéance, et un
-	// fbxbusctl qui ne rend pas la main (hlcamd figé) bloquerait nightMu,
-	// donc tout SetShutter et ApplyNightVision suivant.
-	ctx, cancel := context.WithTimeout(ctx, nightModeTimeout)
-	defer cancel()
-	if out, err := nightModeExec(ctx, settings); err != nil {
-		return fmt.Errorf("radio: hlcamd night mode: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-// ApplyNightVision re-applies the stored night-vision wish if the shutter is
-// open: called when the person changes it from Home Assistant.
-// While the shutter is closed it does nothing — the mode stays off until the
-// shutter opens, which will apply the wish then. The shutter's state is this
-// client's own authoritative flag (set under nightMu by SetShutter), not the
-// store's ShutterClosed, which SetShutter updates only afterwards.
-func (c *RadioClient) ApplyNightVision(ctx context.Context) error {
-	c.nightMu.Lock()
-	defer c.nightMu.Unlock()
-	if !c.shutterOpen {
-		return nil
-	}
-	return c.applyNightModeLocked(ctx, true)
 }
 
 // Events returns the sensor state changes and keypad actions.

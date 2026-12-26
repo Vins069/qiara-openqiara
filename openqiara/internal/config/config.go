@@ -16,9 +16,9 @@ import (
 	"github.com/caligone/openqiara/internal/nal"
 )
 
-// adminBcryptCost = cost bcrypt pour le hash du password admin. 10 reste
-// sous les ~100ms sur ARMv7 (cam Qiara) et est largement suffisant pour
-// un usage LAN-trusted. À augmenter si on industrialise.
+// adminBcryptCost = cost bcrypt pour le hash du password admin. À 10, un
+// calcul a été mesuré à environ une seconde sur la caméra (demande amont 126) :
+// la page ne le refait donc pas à chaque requête (internal/web/passgate.go).
 const adminBcryptCost = 10
 
 // Config is the root configuration persisted to disk.
@@ -46,6 +46,17 @@ type Config struct {
 
 	// Video holds the image settings' options (internal/videoparams).
 	Video VideoConfig `json:"video,omitzero"`
+
+	Network NetworkConfig `json:"network,omitzero"`
+}
+
+// NetworkConfig : réglages du réseau, par fichier seulement, lus au démarrage.
+type NetworkConfig struct {
+	// DisableIPv6 coupe l'IPv6 du Wi-Fi au démarrage d'openqiarad (V20, D-014) :
+	// boot.sh l'allume pour HomeKit, et une box qui ne le filtre pas laisserait
+	// atteindre SSH depuis Internet. Faux par défaut : pas essayé sur une
+	// caméra. Sans effet si HomeKit est activé, qui en a besoin.
+	DisableIPv6 bool `json:"disable_ipv6,omitempty"`
 }
 
 // VideoConfig holds the image settings' options. Read at start only.
@@ -163,6 +174,11 @@ type WebConfig struct {
 	// Zero value (false) means enabled for backward compatibility with existing
 	// configs that don't have this field — handled in the load logic below.
 	Enabled *bool `json:"enabled,omitempty"`
+	// AllowFraming laisse une autre page (une carte « page web » de Home
+	// Assistant) afficher celle de la caméra dans un cadre. Faux par défaut
+	// (V20, D-005) : un site piégé ferait sinon cliquer sur « Désarmer » sans
+	// qu'on le voie. Par fichier seulement.
+	AllowFraming bool `json:"allow_framing,omitempty"`
 }
 
 // UpdateConfig holds the OTA settings.
@@ -340,6 +356,11 @@ type RTSPConfig struct {
 	Listen string `json:"listen,omitempty"`
 	// Path is the stream path, default "openqiara".
 	Path string `json:"path,omitempty"`
+	// AllowRemote ouvre la vidéo à toute adresse, celle de la page (/stream/)
+	// comme le flux RTSP. Faux par défaut (V20) : elle n'est servie qu'à la
+	// maison, avec ou sans mot de passe sur la page. Par fichier seulement, lu
+	// au démarrage. La page garde son mot de passe ; le flux RTSP n'en a pas.
+	AllowRemote bool `json:"allow_remote,omitempty"`
 }
 
 // HomeKitConfig holds HomeKit bridge settings.

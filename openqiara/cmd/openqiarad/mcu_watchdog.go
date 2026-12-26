@@ -2,11 +2,8 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"net"
-	"os/exec"
-	"strings"
 	"time"
 )
 
@@ -45,13 +42,7 @@ func newMCUWatchdog(health func() error, logger *slog.Logger) *mcuWatchdog {
 	return &mcuWatchdog{
 		local: "127.0.0.1:8005", mcu: "127.0.0.1:8004", every: mcuWatchdogEvery,
 		health: health, logger: logger,
-		takeOver: func() error {
-			out, err := exec.Command("fbxupstartctl", "stop", "watchdog").CombinedOutput()
-			if err != nil {
-				return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
-			}
-			return nil
-		},
+		takeOver: func() error { return upstart("stop", "watchdog") },
 		tookOver: func() { stopDeadCloud(logger) },
 	}
 }
@@ -66,9 +57,8 @@ var deadCloud = []string{"myriadvpn", "downloader", "srt-daemon"}
 
 func stopDeadCloud(logger *slog.Logger) {
 	for _, svc := range deadCloud {
-		if out, err := exec.Command("fbxupstartctl", "stop", svc).CombinedOutput(); err != nil {
-			logger.Warn("watchdog: stopping a dead cloud service failed", "service", svc, "error", err,
-				"output", strings.TrimSpace(string(out)))
+		if err := upstart("stop", svc); err != nil {
+			logger.Warn("watchdog: stopping a dead cloud service failed", "service", svc, "error", err)
 		}
 	}
 	logger.Info("watchdog: dead cloud services stopped", "services", deadCloud)

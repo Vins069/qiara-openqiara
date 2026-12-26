@@ -4,7 +4,7 @@ Il essaie les deux scripts Windows du paquet, `Preparer-carte-SD.ps1` et `Mettre
 
 ## Moitié Windows : `Simulateur-Windows.ps1`
 
-Le paquet `OpenQIARA-Claude-V19.zip` est décompressé comme le ferait l'utilisateur. Les deux vrais scripts tournent ensuite sous Windows PowerShell 5.1, chacun dans un processus neuf, sur 37 scénarios :
+Le paquet `OpenQIARA-Claude-V20.zip` est décompressé comme le ferait l'utilisateur. Les deux vrais scripts tournent ensuite sous Windows PowerShell 5.1, chacun dans un processus neuf, sur 37 scénarios :
 
 - le cas normal et le choix interactif du lecteur ;
 - un lecteur déjà partagé, déjà attaché, un partage ou un attachement refusé ;
@@ -76,6 +76,10 @@ Défauts trouvés et corrigés :
 ## État pour la V19 (24/12/2026)
 
 Le simulateur n'a pas été rejoué sur le paquet V19 : il lui faut un PC Windows. Les deux scripts ont changé en V19 (messages pour un chemin que WSL ne traduit pas et pour une distribution sans bash, option `-AlarmeArmee`) ; cinq scénarios ont été ajoutés pour eux (P25, P26, M09, M10, M11) et le faux `wsl.exe` a été complété (`SIM_BASH`, `SIM_WSLPATH`). Ces ajouts n'ont été contrôlés que par relecture et par `controle-statique.sh` (29 contrôles réussis). À rejouer sur Windows avant de s'y fier.
+
+## État pour la V20
+
+Pas rejoué non plus sur le paquet V20. Le simulateur cherche maintenant `OpenQIARA-Claude-V20.zip` ; dans les deux scripts Windows et dans le simulateur, le lot 7 n'a changé que le nom de la version.
 
 ## Ce que le simulateur ne couvre pas
 

@@ -10,9 +10,11 @@ import "crypto/ed25519"
 //
 // La clé PRIVÉE n'est jamais dans le dépôt, ni sur la caméra.
 var ProductionKeys = []string{
-	// Vincent (Vins069) : créée par « oqsign keygen » sur son Beelink le 21/11/2026 à 12 h 56,
-	// empreinte 5393667379ec8291 ; la clé privée y reste.
+	// Clé principale, empreinte 5393667379ec8291.
 	"NiButuH7wrwMmKAWxOPdt27yLuYj3WNQPL8qMbrfMVI=",
+	// Clé de secours, gravée depuis la V20, empreinte 9113b4e61a129320. Ne sert que si la principale
+	// est perdue ou volée.
+	"Tix1iEEUnHxqyTkL7YR/PXB8mrRw8F/lKnOXEYfJz4M=",
 }
 
 // Keys renvoie les clés de production analysées. Une entrée illisible est une

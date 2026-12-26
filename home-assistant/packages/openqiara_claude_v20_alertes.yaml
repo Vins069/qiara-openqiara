@@ -1,0 +1,257 @@
+# OpenQIARA Claude V20 : alertes de la caméra Qiara dans Home Assistant.
+#
+# IMPORTANT : la mise à jour de la caméra apporte les nouvelles entités, mais PAS ce fichier. Il se copie à la main.
+# Il s'ajoute aux paquets déjà fournis (V16, V17 et V19) et ne les remplace pas.
+#
+# Quatre alertes :
+#   1. la vidéo ne donne aucune image ;
+#   2. une mise à jour signée attend depuis 3 jours ;
+#   3. quelque chose s'est passé pendant une coupure avec Home Assistant (porte, mouvement, sabotage, urgence) ;
+#   4. un ordre d'alarme (clavier, page) n'a eu aucun effet sur Alarmo (mode Alarmo seulement).
+# Chaque alerte s'efface d'elle-même : les deux premières quand la situation est rétablie, les deux dernières
+# 24 heures après. Home Assistant efface aussi ses notifications quand il redémarre.
+#
+# Installation (même principe que les autres paquets) :
+#   1. dans configuration.yaml, une seule fois :   homeassistant:
+#                                                     packages: !include_dir_named packages
+#   2. copier ce fichier dans /config/packages/ ;
+#   3. vérifier la configuration (Outils de développement, YAML), puis redémarrer Home Assistant (le fichier
+#      crée aussi quatre mémoires « input_… » : un simple rechargement des automatisations ne suffit pas).
+# Retour arrière : supprimer ce fichier de /config/packages/ puis redémarrer Home Assistant.
+#
+# Les identifiants ci-dessous sont ceux que Home Assistant donne par défaut à l'appareil « OpenQiara Caméra ». Une
+# entité créée par une ancienne version garde son ancien identifiant : si une alerte ne se déclenche jamais, comparer
+# avec la liste des entités (Paramètres, Appareils et services, MQTT) et corriger ce fichier.
+# Les alertes sont des notifications de Home Assistant (cloche). Pour les recevoir sur un téléphone, ajouter à côté de
+# chaque « persistent_notification.create » un appel à notify.mobile_app_<votre_telephone>.
+
+# Mémoires : elles survivent au redémarrage de Home Assistant.
+input_boolean:
+  openqiara_claude_maj_en_attente:
+    name: "Qiara : une mise à jour attend"
+input_datetime:
+  openqiara_claude_maj_en_attente_depuis:
+    name: "Qiara : mise à jour en attente depuis"
+    has_date: true
+    has_time: true
+input_text:
+  openqiara_claude_dernier_avis_de_coupure:
+    name: "Qiara : dernier avis de coupure envoyé"
+    max: 255
+  openqiara_claude_dernier_ordre_perdu:
+    name: "Qiara : dernier ordre sans effet signalé"
+    max: 255
+
+automation:
+  # --- 1. vidéo sans image ----------------------------------------------------------------------------------------
+  # « Inconnu » veut dire que personne ne regarde : ce n'est jamais une alerte.
+  - id: openqiara_video_sans_image
+    alias: "Caméra Qiara : vidéo sans image"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.openqiara_camera_video_sans_image
+        to: "on"
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: openqiara_video_sans_image
+          title: "Caméra Qiara : aucune image"
+          message: >-
+            La vidéo ne donne aucune image ({{ now().strftime('%d/%m %H:%M') }}).
+            {% set motif = state_attr('binary_sensor.openqiara_camera_video_sans_image', 'dernier_motif') %}
+            {% if motif %}Motif donné par la caméra : {{ motif }}.{% endif %}
+            Dans certains cas, la caméra peut redémarrer d'elle-même. Si l'alarme est armée, ne comptez pas sur l'image.
+            Que faire : vérifiez que le cache est ouvert et regardez la vidéo ; toujours rien, débranchez puis rebranchez
+            la caméra.
+
+  # Retour de l'image : effacée tout de suite. Resté « inconnu » 24 h (personne n'a regardé depuis) : effacée aussi.
+  - id: openqiara_video_revenue
+    alias: "Caméra Qiara : vidéo rétablie"
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.openqiara_camera_video_sans_image
+        to: "off"
+      - trigger: state
+        entity_id: binary_sensor.openqiara_camera_video_sans_image
+        to: "unknown"
+        for: "24:00:00"
+    actions:
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: openqiara_video_sans_image
+
+  # --- 2. mise à jour en attente depuis 3 jours -------------------------------------------------------------------
+  # La date de début est notée dans une mémoire : un redémarrage de Home Assistant ou de la caméra ne remet pas le
+  # compte à zéro. « Inconnu », « Pas encore vérifiée » et « Dépôt injoignable » ne l'arrêtent pas.
+  - id: openqiara_maj_attente_suivi
+    alias: "Caméra Qiara : suivi d'une mise à jour en attente"
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: sensor.openqiara_camera_mise_a_jour_signee
+      - trigger: homeassistant
+        event: start
+    actions:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ states('sensor.openqiara_camera_mise_a_jour_signee').startswith('En attente') }}"
+              - condition: state
+                entity_id: input_boolean.openqiara_claude_maj_en_attente
+                state: "off"
+            sequence:
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.openqiara_claude_maj_en_attente_depuis
+                data:
+                  datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: input_boolean.openqiara_claude_maj_en_attente
+          - conditions:
+              - condition: state
+                entity_id: sensor.openqiara_camera_mise_a_jour_signee
+                state:
+                  - "À jour"
+                  - "Installée"
+                  - "Installation en essai"
+                  - "Désactivée"
+                  - "Retour arrière"
+                  - "Version refusée"
+                  - "Signature refusée"
+                  - "Erreur"
+            sequence:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.openqiara_claude_maj_en_attente
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: openqiara_maj_en_attente
+
+  - id: openqiara_maj_attente_3_jours
+    alias: "Caméra Qiara : mise à jour en attente depuis 3 jours"
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        hours: "/6"
+        minutes: 7
+      - trigger: homeassistant
+        event: start
+    actions:
+      # laisse à la caméra le temps de redonner son état après un démarrage de Home Assistant
+      - delay: "00:05:00"
+      - condition: state
+        entity_id: input_boolean.openqiara_claude_maj_en_attente
+        state: "on"
+      - condition: template
+        value_template: >-
+          {{ as_timestamp(now()) - as_timestamp(states('input_datetime.openqiara_claude_maj_en_attente_depuis'), now() | as_timestamp)
+             > 3 * 86400 }}
+      - action: persistent_notification.create
+        data:
+          notification_id: openqiara_maj_en_attente
+          title: "Caméra Qiara : mise à jour en attente"
+          message: >-
+            Une mise à jour attend depuis plus de 3 jours. État affiché par la caméra :
+            {{ states('sensor.openqiara_camera_mise_a_jour_signee') }}.
+            {% set raison = state_attr('sensor.openqiara_camera_mise_a_jour_signee', 'raison') %}
+            {% if raison %}Raison : {{ raison }}.{% else %}La raison précise est sur la page de la caméra
+            (Configuration, « Avancé », « Mises à jour »).{% endif %}
+            Que faire : alarme armée, la laisser désarmée une demi-heure environ ; pas de vidéo, ouvrir le cache et vérifier que l'image
+            s'affiche ; place insuffisante, libérer la carte (LISEZ-MOI, « Carte presque pleine ») ; QIARA Plus absent ou
+            essai bloqué, redémarrer la caméra.
+
+  # --- 3. changements pendant une coupure -------------------------------------------------------------------------
+  # La caméra n'envoie pas en retard les ouvertures passées (Alarmo sonnerait à contretemps) : elle les écrit ici.
+  # Le même avis reçu à nouveau (redémarrage de Home Assistant ou de la caméra) n'est pas signalé deux fois. On compare aussi
+  # le nombre de changements : l'état seul est coupé à 250 caractères, une urgence ajoutée en fin d'avis ne le change pas.
+  - id: openqiara_avis_de_coupure
+    alias: "Caméra Qiara : changements pendant la coupure"
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id: sensor.openqiara_camera_changements_pendant_la_coupure
+      # au démarrage de Home Assistant, l'avis déjà là ne « change » pas : il faut le relire
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: template
+        value_template: >-
+          {% set e = 'sensor.openqiara_camera_changements_pendant_la_coupure' %}
+          {{ states(e) not in ['unknown', 'unavailable', '']
+             and ([state_attr(e, 'changes') | default([], true) | length, state_attr(e, 'dropped'), states(e)[:200]] | join('|')) | trim
+                 != states('input_text.openqiara_claude_dernier_avis_de_coupure') }}
+    actions:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.openqiara_claude_dernier_avis_de_coupure
+        data:
+          value: >-
+            {% set e = 'sensor.openqiara_camera_changements_pendant_la_coupure' %}
+            {{ ([state_attr(e, 'changes') | default([], true) | length, state_attr(e, 'dropped'), states(e)[:200]] | join('|')) | trim }}
+      - action: persistent_notification.create
+        data:
+          notification_id: openqiara_avis_de_coupure
+          title: >-
+            {% set g = state_attr('sensor.openqiara_camera_changements_pendant_la_coupure', 'changes') | default([], true) | map(attribute='change') | list %}
+            {% if 'urgence' in g %}Qiara : URGENCE pendant une coupure{% elif 'sabotage' in g %}Qiara : SABOTAGE pendant une coupure
+            {%- elif 'ouverture' in g %}Qiara : OUVERTURE pendant une coupure{% else %}Qiara : changements pendant une coupure{% endif %}
+          message: >-
+            {% set l = state_attr('sensor.openqiara_camera_changements_pendant_la_coupure', 'changes') | default([], true) %}
+            {% for groupe in ['urgence', 'sabotage', 'ouverture', ''] %}
+            {% for c in l if (c.change == groupe) or (groupe == '' and c.change not in ['urgence', 'sabotage', 'ouverture']) %}
+            {{ c.sensor }} : {{ c.change }},
+            {% if c.at is defined %}le {{ (c.at | as_datetime | as_local).strftime('%d/%m à %H:%M') }}
+            {%- elif c.ago_s is defined %}il y a {{ (c.ago_s / 60) | round | int }} min au retour
+            {%- else %}heure inconnue{% endif %} ;
+            {% endfor %}{% endfor %}
+            {% if state_attr('sensor.openqiara_camera_changements_pendant_la_coupure', 'dropped') | default(0, true) | int(0) > 0 %}
+            {{ state_attr('sensor.openqiara_camera_changements_pendant_la_coupure', 'dropped') }} changement(s) plus ancien(s) non détaillé(s).{% endif %}
+            Vérifiez que tout est normal chez vous.
+      - delay: "24:00:00"
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: openqiara_avis_de_coupure
+
+  # --- 4. ordre d'alarme sans effet (mode Alarmo) -----------------------------------------------------------------
+  # L'entité peut être « inconnue » (heure non réglée) avec un ordre quand même : c'est l'attribut « order » qui compte.
+  - id: openqiara_ordre_sans_effet
+    alias: "Caméra Qiara : ordre d'alarme sans effet"
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id: sensor.openqiara_camera_dernier_ordre_non_transmis
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: template
+        value_template: >-
+          {% set e = 'sensor.openqiara_camera_dernier_ordre_non_transmis' %}
+          {{ state_attr(e, 'order') is not none and states(e) != 'unavailable'
+             and ([state_attr(e, 'order'), state_attr(e, 'reason'), state_attr(e, 'count'), state_attr(e, 'at') | default('', true), state_attr(e, 'ago_s') | default('', true)] | join('|'))
+                 != states('input_text.openqiara_claude_dernier_ordre_perdu') }}
+    actions:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.openqiara_claude_dernier_ordre_perdu
+        data:
+          value: >-
+            {% set e = 'sensor.openqiara_camera_dernier_ordre_non_transmis' %}
+            {{ ([state_attr(e, 'order'), state_attr(e, 'reason'), state_attr(e, 'count'), state_attr(e, 'at') | default('', true), state_attr(e, 'ago_s') | default('', true)] | join('|')) }}
+      - action: persistent_notification.create
+        data:
+          notification_id: openqiara_ordre_sans_effet
+          title: "Qiara : ordre d'alarme sans effet"
+          message: >-
+            {% set e = 'sensor.openqiara_camera_dernier_ordre_non_transmis' %}
+            {% set ordre = state_attr(e, 'order') %}{% set at = state_attr(e, 'at') %}
+            Ordre : {{ {'ARM_AWAY': 'armer (absence)', 'ARM_NIGHT': 'armer (nuit)', 'DISARM': 'désarmer'}.get(ordre, ordre) }},
+            {% if at %}le {{ (at | as_datetime | as_local).strftime('%d/%m à %H:%M') }}.{% else %}heure inconnue.{% endif %}
+            {% if state_attr(e, 'reason') == 'no_answer' %}Alarmo n'a pas réagi : vérifiez l'état de l'alarme.
+            {% else %}L'ordre n'est pas parti ou personne ne l'écoutait. Il ne sera pas renvoyé : vérifiez l'état de l'alarme.{% endif %}
+      - delay: "24:00:00"
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: openqiara_ordre_sans_effet

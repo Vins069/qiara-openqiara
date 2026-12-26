@@ -1,4 +1,4 @@
-﻿# Preparer-carte-SD.ps1 : prepare depuis Windows la carte microSD d'une camera Qiara pour OpenQIARA Claude V19.
+﻿# Preparer-carte-SD.ps1 : prepare depuis Windows la carte microSD d'une camera Qiara pour OpenQIARA Claude V20.
 # La carte Qiara n'a que des partitions Linux (ext4), que Windows ne sait pas ecrire : le lecteur de carte est confie
 # a WSL par usbipd-win (wsl --mount n'accepte pas les lecteurs de carte ni les cles USB), puis WSL execute
 # preparer-carte-sd.sh, le meme outil que sous Linux et macOS.
@@ -133,6 +133,9 @@ if (-not $ici) { Arret (Chemin-Refuse $PSScriptRoot) }
 $tmp = Join-Path $env:TEMP ("oqc-configuration-{0}.txt" -f $PID)
 $tmpReseaux = Join-Path $env:TEMP ("oqc-reseaux-{0}.txt" -f $PID)
 $confWsl = ''; $reseauxWsl = ''
+# a partir d'ici, la copie de la configuration (elle contient les mots de passe) est effacee quoi qu'il arrive : erreur,
+# Arret (exit) ou Ctrl-C ; le « finally » correspondant est a la toute fin du script
+try {
 if (-not $Diagnostic) {
   $lignes = Get-Content -LiteralPath $Configuration -Encoding UTF8
   $cleWsl = ''
@@ -147,19 +150,19 @@ if (-not $Diagnostic) {
   }
   $lignes | ForEach-Object { if ($_ -match '^\s*CLE_SSH_PUBLIQUE\s*=') { "CLE_SSH_PUBLIQUE=$cleWsl" } else { $_ } } | Set-Content -LiteralPath $tmp -Encoding UTF8
   $confWsl = Chemin-Wsl $tmp
-  if (-not $confWsl) { Remove-Item $tmp -ErrorAction SilentlyContinue; Arret (Chemin-Refuse $tmp) }
+  if (-not $confWsl) { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue; Arret (Chemin-Refuse $tmp) }
 }
 # --- reseaux captes par le PC, compares au nom saisi par preparer-carte-sd.sh
 $reseaux = @(Reseaux-Wifi)
 if ($reseaux.Count -gt 0) {
   [IO.File]::WriteAllLines($tmpReseaux, [string[]]$reseaux, (New-Object Text.UTF8Encoding($false)))
   $reseauxWsl = Chemin-Wsl $tmpReseaux
-  if (-not $reseauxWsl) { Remove-Item $tmp, $tmpReseaux -ErrorAction SilentlyContinue; Arret (Chemin-Refuse $tmpReseaux) }
+  if (-not $reseauxWsl) { Remove-Item -LiteralPath $tmp, $tmpReseaux -ErrorAction SilentlyContinue; Arret (Chemin-Refuse $tmpReseaux) }
 }
 
 # --- outils de la distribution (e2fsprogs), avant de confier le lecteur
 & wsl.exe -u root -e bash -c "command -v debugfs >/dev/null && command -v mke2fs >/dev/null || (apt-get update -qq && apt-get install -y -qq e2fsprogs)"
-if ($LASTEXITCODE -ne 0) { Remove-Item $tmp, $tmpReseaux -ErrorAction SilentlyContinue; Arret "installation de e2fsprogs dans WSL impossible" }
+if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $tmp, $tmpReseaux -ErrorAction SilentlyContinue; Arret "installation de e2fsprogs dans WSL impossible" }
 
 # --- lecteur confie a WSL, outil lance, lecteur rendu a Windows dans tous les cas
 # WSL reste allume pendant toute l'operation (usbipd attach --wsl exige une distribution en marche)
@@ -201,7 +204,10 @@ finally {
   if ($attache) { & wsl.exe -u root -e sync; usbipd detach --busid $BusId | Out-Null }
   if ($lie) { usbipd unbind --busid $BusId | Out-Null }
   if ($veille -and -not $veille.HasExited) { Stop-Process -Id $veille.Id -Force -ErrorAction SilentlyContinue }
-  Remove-Item $tmp, $tmpReseaux -ErrorAction SilentlyContinue
 }
 if ($code -ne 0) { Arret "$(if ($Diagnostic) { 'le diagnostic' } elseif ($CorrigerWifi) { 'la correction du Wi-Fi' } else { 'la preparation' }) de la carte a echoue (voir ci-dessus) ; le lecteur a ete rendu a Windows" }
 Write-Host "Lecteur rendu a Windows : retirer la carte, puis la remettre dans la camera." -ForegroundColor Green
+}
+finally {
+  Remove-Item -LiteralPath $tmp, $tmpReseaux -ErrorAction SilentlyContinue
+}
